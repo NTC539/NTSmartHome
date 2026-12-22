@@ -8,18 +8,18 @@ import time
 
 import keyboard
 
-PLAY_SELECTORS = [
-    '[data-testid="MusicPlaylistPage"] button:has-text("Слушать")',
-    '[data-testid="MusicPlaylistPage"] button[aria-label*="оспроизвед"]',
-    '[data-testid="MusicPlaylistPage"] .vkit-mjbNYu button',
-    '.audio_row__play_btn',
-    'button:has-text("Слушать")',
-    'button[aria-label*="оспроизвед"]',
-    '[class*="audio_row"] button:first-of-type',
-    '[class*="audio"] [class*="play"]',
+DEFAULT_PLAY_SELECTORS = [
+    # CTA "Слушать" — настоящая кнопка запуска плейлиста (vkuiButton, иконка play_24)
+    'button.vkuiButton__host:has-text("Слушать")',
+    'button.vkuiButton__host:has(svg.vkuiIcon--play_24):has-text("Слушать")',
+    'button:has(svg.vkuiIcon--play_24):has-text("Слушать")',
+    # shuffle-вариант
+    'button:has-text("Слушать вперемешку")',
+    # CTA "Воспроизвести" (на случай других страниц)
+    'button.vkuiButton__host:has-text("Воспроизвести")',
 ]
 
-TITLE_SELECTORS = [
+DEFAULT_TITLE_SELECTORS = [
     '.top_audio_player_title',
     '.audio_row.current .audio_row__title',
     '.audio_row.playing .audio_row__title',
@@ -35,22 +35,52 @@ def _port_open(port):
         return False
 
 
+def _chrome_using_profile(profile_path: str) -> bool:
+    """Грубая проверка: есть ли процесс chrome.exe с данным --user-data-dir."""
+    try:
+        ps = (
+            "Get-CimInstance Win32_Process -Filter \"name='chrome.exe'\" "
+            "| Select-Object -ExpandProperty CommandLine"
+        )
+        result = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
+            capture_output=True, text=True, timeout=5,
+            encoding="utf-8", errors="replace"
+        )
+        return profile_path.lower() in (result.stdout or "").lower()
+    except Exception:
+        return False
+
+
 def ensure_chrome(cfg):
     port = cfg.get("debug_port", 9222)
     if _port_open(port):
         return
+
+    profile = cfg["chrome_profile"]
+    if _chrome_using_profile(profile):
+        raise RuntimeError(
+            f"Chrome уже запущен с профилем '{profile}', но без порта отладки {port}.\n"
+            f"Закрой все окна Chrome, использующие этот профиль, и запусти снова."
+        )
+
+    start_url = cfg.get("vk_url", "https://vk.com/music")
     subprocess.Popen([
         cfg["chrome_path"],
-        f"--user-data-dir={cfg['chrome_profile']}",
+        f"--user-data-dir={profile}",
         f"--remote-debugging-port={port}",
         "--autoplay-policy=no-user-gesture-required",
-        "--no-first-run", "https://vk.ru/music",
+        "--no-first-run",
+        start_url,
     ])
     for _ in range(30):
         if _port_open(port):
             return
         time.sleep(0.5)
-    raise RuntimeError("Chrome не поднялся с портом отладки")
+    raise RuntimeError(
+        f"Chrome не поднялся с портом отладки {port} за 15 сек. "
+        f"Проверь, что профиль '{profile}' не занят другим окном Chrome."
+    )
 
 
 def dismiss_dialogs(page):
@@ -69,13 +99,15 @@ class HybridPlayer:
     def __init__(self, cfg):
         self.cfg = cfg
         self._pw = self._browser = self._page = None
+        self._play_selectors = cfg.get("play_selectors") or DEFAULT_PLAY_SELECTORS
+        self._title_selectors = cfg.get("title_selectors") or DEFAULT_TITLE_SELECTORS
 
     def _send_key(self, key, times=1):
         for _ in range(int(times)):
             keyboard.send(key)
 
     def _get_page(self, create=False):
-        if self._page:
+        if self._page and not self._page.is_closed():
             return self._page
         if not create and not _port_open(self.cfg.get("debug_port", 9222)):
             return None
@@ -84,8 +116,17 @@ class HybridPlayer:
         from playwright.sync_api import sync_playwright
         if self._pw is None:
             self._pw = sync_playwright().start()
-        self._browser = self._pw.chromium.connect_over_cdp(
-            f"http://127.0.0.1:{self.cfg.get('debug_port', 9222)}")
+        try:
+            self._browser = self._pw.chromium.connect_over_cdp(
+                f"http://127.0.0.1:{self.cfg.get('debug_port', 9222)}")
+        except Exception:
+            try:
+                self._pw.stop()
+            except Exception:
+                pass
+            self._pw = sync_playwright().start()
+            self._browser = self._pw.chromium.connect_over_cdp(
+                f"http://127.0.0.1:{self.cfg.get('debug_port', 9222)}")
         ctx = self._browser.contexts[0]
         self._page = next((p for p in ctx.pages if self.VK_URL.search(p.url)), None)
         if self._page is None and create:
@@ -93,79 +134,199 @@ class HybridPlayer:
         return self._page
 
     def _wait_hydrated(self, page, timeout=25000):
-        """Ждём, пока VK SPA отрендерит контент: скелетоны исчезают."""
+        """Ждём гидратацию SPA. Вторая стадия необязательна — просто лог."""
         try:
             page.wait_for_function(
-                """() => {
-                    const skeletons = document.querySelectorAll('[data-vkit-skeleton]');
-                    return skeletons.length === 0;
-                }""",
+                """() => document.querySelectorAll('[data-vkit-skeleton]').length === 0""",
                 timeout=timeout
             )
-            print("[debug] Скелетоны исчезли, контент загружен")
+            print("[debug] Скелетоны исчезли")
         except Exception as e:
             print(f"[debug] Таймаут ожидания скелетонов: {e}")
-        # Дополнительная пауза для полной отрисовки
-        page.wait_for_timeout(2000)
 
-    def _audio_state(self, page):
-        return page.evaluate("""() => {
-            const a = Array.from(document.querySelectorAll('audio')).find(x => x.src) || null;
-            return a ? {has: true, paused: a.paused} : {has: false};
-        }""")
-
-    def _click_play(self, page):
-        for sel in PLAY_SELECTORS:
-            try:
-                loc = page.locator(sel).first
-                if loc.count() and loc.is_visible():
-                    print(f"[debug] Нашёл кнопку: {sel}")
-                    loc.click(timeout=3000)
-                    for _ in range(10):
-                        page.wait_for_timeout(500)
-                        playing, meta = self._is_playing(page)
-                        if playing:
-                            name = f"{meta['title']} — {meta['artist']}".strip(" —") if meta else ""
-                            print(f"[debug] Играет: {name or 'да'}")
-                            return True, f"click:{sel}"
-                    print("[debug] Кликнул, но плеер не подтверждает игру")
-            except Exception as e:
-                print(f"[debug] Ошибка с селектором {sel}: {e}")
-                continue
-        # JS-фолбэк
+        marker = (
+            'button:has-text("Слушать"), '
+            'button:has-text("Воспроизвести"), '
+            'button[aria-label="Воспроизвести"], '
+            'button[aria-label="Слушать"], '
+            '[data-testid="audio_player_play"], '
+            '.audio_row__play_btn, '
+            '[class*="audio_row"], '
+            '[data-testid*="audio_row"], '
+            'audio'
+        )
         try:
-            if self._js_play(page):
-                for _ in range(10):
-                    page.wait_for_timeout(500)
-                    playing, _ = self._is_playing(page)
-                    if playing:
-                        return True, "js"
+            page.locator(marker).first.wait_for(state="visible", timeout=8000)
+            print("[debug] Контент плеера появился")
+        except Exception:
+            print("[debug] Маркеры плеера не найдены за 8с — продолжаю")
+
+    def _is_playing(self, page):
+        """Вернёт (играет: bool, meta: dict|None). Учитывает playbackState."""
+        try:
+            ms = page.evaluate("""() => {
+                const s = navigator.mediaSession;
+                if (!s) return null;
+                const m = s.metadata;
+                return {
+                    state: s.playbackState,
+                    title: m ? (m.title || '') : '',
+                    artist: m ? (m.artist || '') : '',
+                };
+            }""")
+            if ms:
+                meta = {"title": ms.get("title", ""), "artist": ms.get("artist", "")}
+                if ms.get("state") == "playing":
+                    return True, meta
+                if ms.get("state") == "paused":
+                    return False, meta
         except Exception:
             pass
-        return False, "ничего не найдено"
 
+        # Фолбэк: кнопка "Пауза" в DOM
+        try:
+            playing = page.evaluate("""() =>
+                Array.from(document.querySelectorAll('button')).some(b => {
+                    const a = (b.getAttribute('aria-label') || '').toLowerCase();
+                    const t = (b.textContent || '').trim().toLowerCase();
+                    return a.includes('пауза') || a.includes('приостанов') ||
+                           t === 'пауза' || t === 'приостановить';
+                })
+            """)
+            return bool(playing), None
+        except Exception:
+            return False, None
 
-    # ---------- транспорт (медиаклавиши) ----------
+    def _is_toggle_player_button(self, loc) -> bool:
+        """True для toggle-кнопок верхнего плеера (play/pause текущей очереди)."""
+        try:
+            cls = loc.evaluate("b => b.className || ''")
+            return ("vkit-UiSpgz" in cls) or ("vkit-5RxndQ" in cls)
+        except Exception:
+            return False
+
+    def _is_pause_button(self, loc) -> bool:
+        """True, если кнопка сейчас в состоянии паузы — её нельзя жать для старта плейлиста."""
+        try:
+            info = loc.evaluate("""b => {
+                const a = (b.getAttribute('aria-label') || '').toLowerCase();
+                const t = (b.textContent || '').trim().toLowerCase();
+                return {aria: a, text: t};
+            }""")
+            a, t = info.get("aria", ""), info.get("text", "")
+            return ("пауз" in a or "приостанов" in a or
+                    "пауз" in t or "приостанов" in t or "pause" in a)
+        except Exception:
+            return False
+
+    def _confirm_queue_replace(self, page):
+        """Если VK показал диалог «Заменить очередь?» — соглашаемся."""
+        for txt in ("Заменить", "Начать воспроизведение", "Включить", "Да"):
+            try:
+                btn = page.get_by_role("button", name=re.compile(f"^{txt}$", re.I)).first
+                if btn.count() and btn.is_visible():
+                    btn.click(timeout=1500)
+                    page.wait_for_timeout(200)
+                    return
+            except Exception:
+                pass
+
+    def _wait_queue_switch(self, page, before_np, before_playing, timeout_s=8):
+        """Ждём реальной смены очереди. Возвращает (успех, описание)."""
+        deadline = time.time() + timeout_s
+        while time.time() < deadline:
+            page.wait_for_timeout(500)
+            playing, _ = self._is_playing(page)
+            if playing and not before_playing:
+                return True, "старт с паузы"
+        after_np = now_playing() or ""
+        if after_np and after_np != before_np:
+            return True, f"трек: {after_np}"
+        if before_playing and after_np == before_np:
+            return False, f"трек не сменился ({after_np})"
+        if not after_np:
+            return False, "плеер молчит (SMTC пуст)"
+        return False, "нет эффекта"
+
+    def _js_play(self, page):
+        try:
+            return page.evaluate("""() => {
+                const a = Array.from(document.querySelectorAll('audio')).find(x => x.src);
+                if (!a) return false;
+                a.play();
+                return true;
+            }""")
+        except Exception:
+            return False
+
+    def _click_play(self, page):
+        before_np = now_playing() or ""
+        before_playing, _ = self._is_playing(page)
+        print(f"[debug] До клика: playing={before_playing}, np={before_np!r}")
+
+        # 0. Если CTA плейлиста уже "Пауза" и очередь играет — этот плейлист активен
+        for sel in ('[data-testid="MusicPlaylistPage"] button[aria-label="Пауза"]',
+                    'button:has-text("Пауза")'):
+            try:
+                loc = page.locator(sel).first
+                if loc.count() and loc.is_visible() and self._is_pause_button(loc) and before_playing:
+                    print(f"[debug] Плейлист уже активен и играет ({sel})")
+                    return True, f"already-active:{sel}"
+            except Exception:
+                pass
+
+        # 1. Клик по первой строке трека — надёжнее всего переключает очередь
+        for sel in ('[class*="audio_row"]', '[data-testid*="audio_row"]', '[class*="AudioRow"]'):
+            try:
+                row = page.locator(sel).first
+                if row.count() and row.is_visible():
+                    print(f"[debug] Клик по строке: {sel}")
+                    row.click(timeout=2000)
+                    self._confirm_queue_replace(page)
+                    ok, info = self._wait_queue_switch(page, before_np, before_playing)
+                    if ok:
+                        print(f"[debug] Играет: {info}")
+                        return True, f"row:{sel}"
+                    print(f"[debug] Строка не сработала: {info}")
+            except Exception as e:
+                print(f"[debug] Ошибка {sel}: {e}")
+
+        # 2. CTA "Слушать" — НЕ toggle верхнего плеера
+        for sel in self._play_selectors:
+            try:
+                loc = page.locator(sel).first
+                if not (loc.count() and loc.is_visible()):
+                    continue
+                if self._is_toggle_player_button(loc):
+                    print(f"[debug] {sel} → toggle верхнего плеера, пропускаю")
+                    continue
+                if self._is_pause_button(loc):
+                    print(f"[debug] {sel} → pause, пропускаю")
+                    continue
+                print(f"[debug] Нажимаю: {sel}")
+                loc.click(timeout=3000)
+                self._confirm_queue_replace(page)
+                ok, info = self._wait_queue_switch(page, before_np, before_playing)
+                if ok:
+                    print(f"[debug] Играет: {info}")
+                    return True, f"cta:{sel}"
+                print(f"[debug] CTA без эффекта: {info}")
+            except Exception as e:
+                print(f"[debug] Ошибка {sel}: {e}")
+
+        # js_play-фолбэк убран намеренно: он дёргает audio.play() у текущего audio-элемента,
+        # т.е. продолжает предыдущую очередь, а не запускает новую.
+        return False, "не нашёл рабочую кнопку Слушать"
+
+    # ---------- транспорт ----------
     def pause(self):
-        self._send_key("play/pause media"); return "Пауза"
-
-    def next(self):
-        self._send_key("next track");       return "Следующий трек"
-
-    def prev(self):
-        self._send_key("previous track");   return "Предыдущий трек"
-
-    def louder(self, step=3):
-        self._send_key("volume up", int(step or 3));   return "Громче"
-
-    def quieter(self, step=3):
-        self._send_key("volume down", int(step or 3)); return "Тише"
-
-    def mute(self):
-        self._send_key("volume mute"); return "Звук выключен"
-
-    def unmute(self):
-        self._send_key("volume mute"); return "Звук включен"
+        page = self._get_page()
+        if page:
+            playing, _ = self._is_playing(page)
+            if not playing:
+                return "Уже на паузе"
+        self._send_key("play/pause media")
+        return "Пауза"
 
     def resume(self):
         page = self._get_page()
@@ -174,10 +335,111 @@ class HybridPlayer:
                 dismiss_dialogs(page)
             except Exception:
                 pass
+            playing, _ = self._is_playing(page)
+            if playing:
+                return "Уже играет"
         self._send_key("play/pause media")
         return "Играю"
 
-    # ---------- требует Chrome ----------
+    def next(self):
+        self._send_key("next track")
+        return "Следующий трек"
+
+    def prev(self):
+        self._send_key("previous track")
+        return "Предыдущий трек"
+
+    def _set_system_volume(self, delta_pct):
+        """delta_pct: +N — громче на N%, -N — тише. Возвращает True при успехе."""
+        # 1. pycaw — точный контроль громкости Windows
+        try:
+            from pycaw.pycaw import AudioUtilities
+            vol = AudioUtilities.GetSpeakers().EndpointVolume
+            cur = vol.GetMasterVolumeLevelScalar()
+            new = max(0.0, min(1.0, cur + delta_pct / 100.0))
+            vol.SetMasterVolumeLevelScalar(new, None)
+            print(f"[debug] pycaw: громкость {cur:.2f} → {new:.2f}")
+            return True
+        except ImportError:
+            print("[debug] pycaw не установлен, пробую keyboard")
+        except Exception as e:
+            print(f"[debug] pycaw ошибка: {e}")
+
+        # 2. keyboard — медиа-клавиша, 2% за нажатие
+        key = "volume up" if delta_pct > 0 else "volume down"
+        presses = max(1, abs(int(delta_pct)) // 2)
+        try:
+            keyboard.send(key, presses)
+            print(f"[debug] keyboard: {key} × {presses} (≈{presses * 2}%)")
+            return True
+        except Exception as e:
+            print(f"[debug] keyboard ошибка: {e}")
+            return False
+
+    def _change_volume_js(self, sign, step):
+        """Fallback: изменение audio.volume в браузере. Возвращает True, только если реально изменил."""
+        page = self._get_page()
+        if not page:
+            return False
+        try:
+            result = page.evaluate(f"""() => {{
+                const audios = Array.from(document.querySelectorAll('audio'));
+                if (!audios.length) return {{ok: false, reason: 'no audio elements'}};
+                let changed = 0;
+                for (const a of audios) {{
+                    const oldV = a.volume;
+                    const newV = Math.max(0, Math.min(1, oldV + ({sign} * {step}) * 0.05));
+                    if (newV !== oldV) {{ a.volume = newV; changed++; }}
+                }}
+                return {{ok: changed > 0, count: audios.length, changed}};
+            }}""")
+            print(f"[debug] JS volume: {result}")
+            return bool(result and result.get("ok"))
+        except Exception as e:
+            print(f"[debug] JS volume ошибка: {e}")
+            return False
+
+    def louder(self, step=3):
+        step = int(step or 3)
+        delta = step * 5  # шаг 3 → 15%
+        if self._set_system_volume(+delta):
+            return f"Громче на {delta}%"
+        if self._change_volume_js(+1, step):
+            return "Громче (JS)"
+        return "Не удалось увеличить громкость"
+
+    def quieter(self, step=3):
+        step = int(step or 3)
+        delta = step * 5
+        if self._set_system_volume(-delta):
+            return f"Тише на {delta}%"
+        if self._change_volume_js(-1, step):
+            return "Тише (JS)"
+        return "Не удалось уменьшить громкость"
+
+    def mute(self):
+        page = self._get_page()
+        if page:
+            try:
+                page.evaluate("() => { const a = document.querySelector('audio'); if (a) a.muted = true; }")
+                return "Звук выключен"
+            except Exception:
+                pass
+        self._send_key("volume mute")
+        return "Звук выключен"
+
+    def unmute(self):
+        page = self._get_page()
+        if page:
+            try:
+                page.evaluate("() => { const a = document.querySelector('audio'); if (a) a.muted = false; }")
+                return "Звук включен"
+            except Exception:
+                pass
+        self._send_key("volume mute")
+        return "Звук включен"
+
+    # ---------- навигация ----------
     def play_playlist(self, url, name):
         page = self._get_page(create=True)
         print(f"[debug] Открываю {url}")
@@ -187,146 +449,208 @@ class HybridPlayer:
             return ("В этом профиле Chrome нет входа в VK — "
                     "залогиньтесь один раз в его окне")
 
-        # Ждём гидратацию SPA
         self._wait_hydrated(page)
-
         dismiss_dialogs(page)
         ok, info = self._click_play(page)
 
         if ok:
             return f"Включаю: {name}"
 
-        # Диагностическая информация
         try:
             debug_info = page.evaluate("""() => {
                 const skeletons = document.querySelectorAll('[data-vkit-skeleton]').length;
-                const audioRows = document.querySelectorAll('[class*="audio_row"]').length;
+                const audioRows = document.querySelectorAll('[class*="audio_row"], [data-testid*="audio_row"]').length;
+                const audios = document.querySelectorAll('audio').length;
                 const buttons = Array.from(document.querySelectorAll('button'))
                     .slice(0, 20)
-                    .map(b => (b.textContent || '').trim().slice(0, 30));
-                return {skeletons, audioRows, buttons};
+                    .map(b => (b.getAttribute('aria-label') || b.textContent || '').trim().slice(0, 30));
+                return {skeletons, audioRows, audios, buttons, url: location.href};
             }""")
             print(f"[debug] Диагностика: {debug_info}")
             return (f"Не удалось запустить {name} ({info}). "
                     f"Скелетонов: {debug_info['skeletons']}, "
-                    f"аудио-строк: {debug_info['audioRows']}. "
-                    f"Кнопки: {', '.join(debug_info['buttons'][:5])}")
+                    f"аудио-строк: {debug_info['audioRows']}, "
+                    f"audio-элементов: {debug_info['audios']}. "
+                    f"URL: {debug_info['url']}")
         except Exception:
             return f"Не удалось запустить {name} (попытка: {info})"
 
-    def _is_playing(self, page):
-        """Надёжный признак игры: Media Session (системный API) или кнопки паузы.
-        Возвращает (играет: bool, meta: dict|None)."""
-        try:
-            # 1. Media Session — то же, что видит Windows; работает с любым плеером
-            ms = page.evaluate("""() => {
-                const m = navigator.mediaSession && navigator.mediaSession.metadata;
-                if (!m) return null;
-                return {title: m.title || '', artist: m.artist || '', album: m.album || ''};
-            }""")
-            if ms and (ms.get("title") or ms.get("artist")):
-                return True, ms
-            # 2. Фолбэк: кнопки паузы в DOM (видно по вашей диагностике)
-            pause = page.evaluate("""() => {
-                return Array.from(document.querySelectorAll('button')).some(b => {
-                    const t = (b.textContent || '').trim();
-                    const a = b.getAttribute('aria-label') || '';
-                    return t === 'Пауза' || t === 'Приостановить' ||
-                           a.includes('Пауза') || a.includes('Приостановить');
-                });
-            }""")
-            return bool(pause), None
-        except Exception:
-            return False, None
-
     def status(self):
-        # 1. Media Session из DOM — самый чистый источник
         page = self._get_page()
         if page:
             try:
                 playing, meta = self._is_playing(page)
-                if playing and meta:
+                if meta and (meta.get("title") or meta.get("artist")):
                     t, a = meta.get("title", ""), meta.get("artist", "")
-                    return f"Сейчас играет: {t} — {a}".strip(" —: ")
+                    suffix = "" if playing else " (на паузе)"
+                    line = f"Сейчас играет: {t} — {a}".strip(" —:")
+                    return line + suffix
             except Exception:
                 pass
-        # 2. PowerShell SMTC — ловит треки и из других окон/плееров
         np = now_playing()
         if np:
             return f"Сейчас играет: {np}"
         return "Ничего не играет или не удалось прочитать трек"
 
-        # Пробуем прочитать через JavaScript
-        try:
-            result = page.evaluate("""() => {
-                // 1. Ищем текущий играющий трек
-                const currentRow = document.querySelector('.audio_row.current, .audio_row.playing, [class*="audio_row"][class*="current"], [class*="audio_row"][class*="playing"]');
-                if (currentRow) {
-                    const titleEl = currentRow.querySelector('.audio_row__title, [class*="title"]');
-                    const artistEl = currentRow.querySelector('.audio_row__artist, [class*="artist"]');
-                    if (titleEl) {
-                        const title = titleEl.textContent.trim();
-                        const artist = artistEl ? artistEl.textContent.trim() : '';
-                        return artist ? `${title} — ${artist}` : title;
-                    }
-                }
 
-                // 2. Ищем в top player
-                const topPlayer = document.querySelector('.top_audio_player_title, [class*="AudioPlayer"][class*="title"]');
-                if (topPlayer) {
-                    const text = topPlayer.textContent.trim();
-                    if (text && text.length > 2) {
-                        return text;
-                    }
-                }
+PLAYLISTS_CACHE = "playlists_cache.json"
 
-                // 3. Ищем по aria-label кнопки паузы (значит что-то играет)
-                const pauseBtn = Array.from(document.querySelectorAll('button')).find(
-                    btn => {
-                        const label = btn.getAttribute('aria-label') || '';
-                        return label.includes('ауза') || label.includes('риостановить');
-                    }
-                );
-                if (pauseBtn) {
-                    return 'Что-то играет (название недоступно)';
-                }
+def fetch_playlists(page, cfg, cache_path=PLAYLISTS_CACHE):
+    """Собирает плейлисты со страницы «Все плейлисты» и сохраняет в JSON."""
+    import json, pathlib
 
-                return null;
-            }""")
-            if result:
-                return f"Сейчас играет: {result}"
-        except Exception:
-            pass
+    base = cfg.get("vk_url", "https://vk.com/music").rstrip("/")
+    domain = base.split("/music")[0] if "/music" in base else base
+    url = f"{domain}/audios?section=all&block=my_playlists"
 
-        return "Ничего не играет или не удалось прочитать трек"
+    print(f"[debug] Открываю список плейлистов: {url}")
+    page.goto(url, wait_until="domcontentloaded")
+    page.wait_for_timeout(3000)
+
+    # Прокручиваем вниз, чтобы догрузились карточки (ленивая загрузка)
+    prev_count = 0
+    for _ in range(8):
+        page.mouse.wheel(0, 2000)
+        page.wait_for_timeout(800)
+        cur = page.locator('[data-id]').count()
+        if cur == prev_count:
+            break
+        prev_count = cur
+
+    # Извлекаем карточки плейлистов.
+    # raw-строка, чтобы Python не съел \n и прочие escape-последовательности.
+    cards = page.evaluate(r"""() => {
+        const result = [];
+        const seen = new Set();
+
+        document.querySelectorAll('[data-id]').forEach(el => {
+            const id = el.getAttribute('data-id') || '';
+            if (!/^\d+_\d+$/.test(id)) return;
+            if (seen.has(id)) return;
+
+            // Название плейлиста — элемент с typography accent (напр. "Мой 2026")
+            let title = '';
+            const titleEl = el.querySelector('[class*="vkuiTypography__accent"]');
+            if (titleEl) {
+                title = (titleEl.textContent || '').trim();
+            }
+            // Fallback: кнопка с aria-label="Открыть"
+            if (!title) {
+                const openBtn = el.querySelector('[role="button"][aria-label="Открыть"]');
+                if (openBtn) title = (openBtn.textContent || '').trim();
+            }
+
+            if (!title || title.length > 200) return;
+            seen.add(id);
+            result.push({id, title});
+        });
+
+        return result;
+    }""")
+
+    if not cards:
+        # Диагностика: что вообще нашлось с data-id
+        debug = page.evaluate(r"""() => {
+            return Array.from(document.querySelectorAll('[data-id]'))
+                .slice(0, 10)
+                .map(el => ({
+                    id: el.getAttribute('data-id'),
+                    text: (el.textContent || '').trim().slice(0, 80)
+                }));
+        }""")
+        print(f"[debug] Карточек не найдено. data-id примеры: {debug}")
+        return {}
+
+    playlists = {}
+    for c in cards:
+        pid, title = c["id"], c["title"]
+        url_pl = f"{domain}/music/playlist/{pid}"
+        playlists[title] = url_pl
+
+    cache_file = pathlib.Path(cache_path)
+    cache_file.write_text(
+        json.dumps(playlists, ensure_ascii=False, indent=2),
+        encoding="utf-8"
+    )
+    print(f"[debug] Сохранено {len(playlists)} плейлистов: {list(playlists.keys())[:10]}")
+    return playlists
+
 
 
 def start_watcher(cfg):
     def loop():
         from playwright.sync_api import sync_playwright
-        while True:
-            try:
-                with sync_playwright() as pw:
-                    b = pw.chromium.connect_over_cdp(
-                        f"http://127.0.0.1:{cfg.get('debug_port', 9222)}")
-                    page = next((p for p in b.contexts[0].pages
-                                 if "vk.ru/music" in p.url or "vk.com/music" in p.url), None)
+        pw = sync_playwright().start()
+        browser = None
+        last_dialog = 0.0
+        last_launch = 0.0
+        port = cfg.get("debug_port", 9222)
+
+        try:
+            while True:
+                try:
+                    # 1. Если не подключены — пробуем поднять Chrome (не чаще раза в 10с)
+                    if browser is None or not browser.is_connected():
+                        if not _port_open(port):
+                            now = time.time()
+                            if now - last_launch > 10:
+                                print("[watcher] Порт закрыт — поднимаю Chrome...")
+                                try:
+                                    ensure_chrome(cfg)
+                                except Exception as e:
+                                    msg = str(e).splitlines()[0]
+                                    print(f"[watcher] Chrome не поднят: {msg}")
+                                last_launch = now
+                            time.sleep(2)
+                            continue
+
+                        print("[watcher] Подключаюсь к Chrome...")
+                        browser = pw.chromium.connect_over_cdp(
+                            f"http://127.0.0.1:{port}")
+                        print("[watcher] Подключение установлено")
+
+                    # 2. Обычная работа
+                    pages = browser.contexts[0].pages if browser.contexts else []
+                    page = next((p for p in pages
+                                 if "vk." in p.url and "/music" in p.url), None)
                     if page:
-                        dismiss_dialogs(page)
+                        now = time.time()
+                        if now - last_dialog > 30:
+                            dismiss_dialogs(page)
+                            last_dialog = now
                         if cfg.get("mute_ads"):
                             ad = page.locator("text=Реклама").count() > 0
                             page.evaluate(
                                 "() => document.querySelectorAll('audio')"
                                 f".forEach(a => a.muted = {str(ad).lower()})")
+
+                except Exception as e:
+                    # Только первая строка — без портянки Call log
+                    msg = str(e).splitlines()[0]
+                    print(f"[watcher] {msg}")
+                    try:
+                        if browser:
+                            browser.close()
+                    except Exception:
+                        pass
+                    browser = None
+                    time.sleep(2)
+                    continue
+
+                time.sleep(3)
+        finally:
+            try:
+                if browser:
+                    browser.close()
             except Exception:
                 pass
-            time.sleep(3)
+            pw.stop()
 
     threading.Thread(target=loop, daemon=True).start()
 
 
 def now_playing():
-    """Получить информацию о текущем треке через PowerShell + Windows Media Session"""
+    """Текущий трек через Windows Media Session (PowerShell + SMTC)."""
     ps_script = r'''
     [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
     $OutputEncoding = [System.Text.Encoding]::UTF8
@@ -368,22 +692,58 @@ def now_playing():
 
 
 def register_music_actions(registry, player, playlists):
+    import json, pathlib
+
+    cache_path = pathlib.Path(PLAYLISTS_CACHE)
+
+    def refresh_playlists():
+        page = player._get_page(create=True)
+        if not page:
+            return "Не удалось открыть страницу VK"
+        try:
+            fetch_playlists(page, player.cfg)
+            return "Список плейлистов обновлён"
+        except Exception as e:
+            return f"Ошибка обновления плейлистов: {e}"
+
+
+
+    def _load_cache():
+        if cache_path.exists():
+            try:
+                return json.loads(cache_path.read_text(encoding="utf-8"))
+            except Exception:
+                return {}
+        return {}
+
     def play_playlist(name):
         name = name.strip()
         if name.startswith("http"):
             url = name
         else:
+            # 1. Сначала ищем в config.json
             url = playlists.get(name)
             if not url:
-                return f"Плейлист '{name}' не найден в config.json"
+                # 2. Затем в кэше
+                cache = _load_cache()
+                url = cache.get(name)
+            if not url:
+                # 3. Пробуем нечёткий поиск по кэшу
+                cache = _load_cache()
+                for k, v in cache.items():
+                    if name.lower() in k.lower():
+                        url = v
+                        print(f"[debug] Найдено по частичному совпадению: '{k}'")
+                        break
+            if not url:
+                return (f"Плейлист '{name}' не найден ни в config.json, "
+                        f"ни в кэше. Скажи 'обнови плейлисты'.")
         return player.play_playlist(url, name)
 
     def status():
-        # Сначала пробуем системный метод (PowerShell + SMTC)
         np = now_playing()
         if np:
             return f"Сейчас играет: {np}"
-        # Фолбэк на DOM
         return player.status()
 
     registry.register("music.play_playlist", play_playlist)
@@ -396,3 +756,4 @@ def register_music_actions(registry, player, playlists):
     registry.register("music.mute", player.mute)
     registry.register("music.unmute", player.unmute)
     registry.register("music.status", status)
+    registry.register("music.refresh_playlists", refresh_playlists)

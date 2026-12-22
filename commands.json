@@ -40,6 +40,12 @@
       "phrases": ["что играет", "какой трек", "статус"],
       "actions": [{ "action": "music.status" }] },
 
+    {
+      "name": "refresh_playlists",
+      "phrases": ["обнови плейлисты", "обновить список плейлистов"],
+      "actions": [{ "action": "music.refresh_playlists" }]
+    },
+    
     { "name": "work_mode",
       "phrases": ["режим работы", "рабочий режим"],
       "actions": [
