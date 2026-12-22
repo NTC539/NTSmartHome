@@ -1,0 +1,51 @@
+﻿{
+  "commands": [
+    { "name": "pause",
+      "phrases": ["пауза", "стоп", "останови музыку"],
+      "actions": [{ "action": "music.pause" }] },
+
+    { "name": "resume",
+      "phrases": ["продолжи", "играй", "включи музыку", "поставь музыку"],
+      "actions": [{ "action": "music.resume" }] },
+
+    { "name": "next",
+      "phrases": ["дальше", "следующий трек", "следующая"],
+      "actions": [{ "action": "music.next" }] },
+
+    { "name": "prev",
+      "phrases": ["назад", "предыдущий трек", "предыдущая"],
+      "actions": [{ "action": "music.prev" }] },
+
+    { "name": "playlist",
+      "phrases": ["включи плейлист {name}", "поставь плейлист {name}", "запусти плейлист {name}"],
+      "actions": [{ "action": "music.play_playlist", "params": { "name": "{name}" } }] },
+
+    { "name": "louder",
+      "phrases": ["громче", "громче на {step}"],
+      "actions": [{ "action": "music.louder", "params": { "step": "{step|3}" } }] },
+
+    { "name": "quieter",
+      "phrases": ["тише", "тише на {step}"],
+      "actions": [{ "action": "music.quieter", "params": { "step": "{step|3}" } }] },
+
+    { "name": "mute",
+      "phrases": ["выключи звук", "без звука"],
+      "actions": [{ "action": "music.mute" }] },
+
+    { "name": "unmute",
+      "phrases": ["включи звук", "верни звук"],
+      "actions": [{ "action": "music.unmute" }] },
+
+    { "name": "status",
+      "phrases": ["что играет", "какой трек", "статус"],
+      "actions": [{ "action": "music.status" }] },
+
+    { "name": "work_mode",
+      "phrases": ["режим работы", "рабочий режим"],
+      "actions": [
+        { "action": "music.play_playlist", "params": { "name": "для работы" } },
+        { "action": "music.quieter", "params": { "step": "5" } },
+        { "action": "say", "params": { "text": "Рабочий режим включён" } }
+      ] }
+  ]
+}

@@ -1,9 +1,8 @@
-﻿import argparse
-import json
-import pathlib
-
-from assistant.router import Router
-from assistant.music import HybridPlayer, start_watcher, register_music
+﻿# main.py
+import argparse, json, pathlib
+from assistant.actions import ActionRegistry
+from assistant.engine import CommandEngine
+from assistant.music import HybridPlayer, start_watcher, register_music_actions
 from assistant.ui import run_cli, run_gui
 
 BASE = pathlib.Path(__file__).resolve().parent
@@ -12,18 +11,20 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--source", choices=["cli", "gui"], default="cli")
     args = ap.parse_args()
-
     cfg = json.loads((BASE / "config.json").read_text(encoding="utf-8-sig"))
+
     player = HybridPlayer(cfg)
     if cfg.get("watcher", True):
-        # watcher стартует фоном; если Chrome нет — цикл просто тихо ждёт
         start_watcher(cfg)
 
-    router = Router()
-    register_music(router, player, cfg.get("playlists", {}))
+    registry = ActionRegistry()
+    register_music_actions(registry, player, cfg.get("playlists", {}))
+    registry.register("say", lambda text="": text)   # голос сцены без TTS пока просто текстом
 
-    run = run_gui if args.source == "gui" else run_cli
-    run(router, cfg.get("buttons", []))
+    engine = CommandEngine(registry)
+    engine.load(BASE / "commands.json")
+
+    (run_gui if args.source == "gui" else run_cli)(engine, cfg.get("buttons", []))
 
 if __name__ == "__main__":
     main()

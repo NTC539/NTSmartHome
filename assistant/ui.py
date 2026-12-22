@@ -1,6 +1,6 @@
 ﻿from assistant.router import normalize
 
-def run_cli(router, buttons=None):
+def run_cli(engine, buttons=None):
     print("Команды: пауза, продолжи, дальше, назад, громче, тише,")
     print("         включи плейлист <имя>, что играет, выход")
     while True:
@@ -10,7 +10,7 @@ def run_cli(router, buttons=None):
             break
         if normalize(text) in ("выход", "exit", "quit"):
             break
-        print(router.route(text))
+        print(engine.handle(text))
 
 def run_gui(router, buttons=()):
     import tkinter as tk
