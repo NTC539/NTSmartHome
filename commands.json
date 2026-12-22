@@ -68,7 +68,32 @@
         { "action": "music.play_playlist", "params": { "name": "для работы" } },
         { "action": "music.quieter", "params": { "step": "5" } },
         { "action": "say", "params": { "text": "Рабочий режим включён" } }
-      ] }
+      ] },
+    {
+      "name": "shuffle_on",
+      "phrases": ["включи шафл", "перемешай", "шафл вкл", "включи перемешивание", "пересоздай шафл"],
+      "actions": [{ "action": "music.shuffle_on" }]
+    },
+    {
+      "name": "shuffle_off",
+      "phrases": ["выключи шафл", "шафл выкл", "выключи перемешивание", "без шафла"],
+      "actions": [{ "action": "music.shuffle_off" }]
+    },
+    {
+      "name": "repeat_off",
+      "phrases": ["выключи повтор", "повтор выкл", "без повтора", "не повторять"],
+      "actions": [{ "action": "music.repeat_off" }]
+    },
+    {
+      "name": "repeat_queue",
+      "phrases": ["повтор очереди", "повторять очередь", "повторять всё", "повтор все"],
+      "actions": [{ "action": "music.repeat_queue" }]
+    },
+    {
+      "name": "repeat_track",
+      "phrases": ["повтор трека", "повторять трек", "повтори этот трек", "повтор один трек"],
+      "actions": [{ "action": "music.repeat_track" }]
+    }
 
   ]
 }

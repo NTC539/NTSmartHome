@@ -744,6 +744,242 @@ class HybridPlayer:
             return f"Сейчас играет: {np}"
         return "Ничего не играет или не удалось прочитать трек"
 
+    # ---------- shuffle ----------
+    def _find_shuffle_button(self, page):
+        """Ищем видимую кнопку 'Слушать вперемешку' с data-testactive."""
+        # 1. filter по тексту + data-testactive — самый надёжный
+        try:
+            loc = page.locator('button[data-testactive]').filter(has_text="Слушать вперемешку")
+            n = loc.count()
+            for i in range(n):
+                el = loc.nth(i)
+                try:
+                    if el.is_visible():
+                        print(f"[debug] shuffle: matched filter+text idx {i}/{n}")
+                        return el
+                except Exception:
+                    continue
+        except Exception as e:
+            print(f"[debug] shuffle filter err: {e}")
+
+        # 2. Fallback: видимая кнопка с data-testactive и shuffle-иконкой
+        try:
+            loc = page.locator('button[data-testactive]')
+            n = loc.count()
+            for i in range(n):
+                el = loc.nth(i)
+                try:
+                    if not el.is_visible():
+                        continue
+                    if el.locator('svg[class*="shuffle"]').count() > 0:
+                        print(f"[debug] shuffle: matched svg idx {i}/{n}")
+                        return el
+                except Exception:
+                    continue
+        except Exception as e:
+            print(f"[debug] shuffle iter err: {e}")
+
+        print("[debug] shuffle: not found")
+        return None
+
+    def _find_repeat_button(self, page):
+        """Ищем видимую кнопку с data-teststate (она уникальна для repeat)."""
+        try:
+            loc = page.locator('button[data-teststate]')
+            n = loc.count()
+            for i in range(n):
+                el = loc.nth(i)
+                try:
+                    if el.is_visible():
+                        print(f"[debug] repeat: matched idx {i}/{n}")
+                        return el
+                except Exception:
+                    continue
+        except Exception as e:
+            print(f"[debug] repeat iter err: {e}")
+
+        # Fallback: видимая кнопка с repeat-иконкой
+        try:
+            loc = page.locator('button')
+            n = loc.count()
+            for i in range(n):
+                el = loc.nth(i)
+                try:
+                    if not el.is_visible():
+                        continue
+                    if el.locator('svg[class*="repeat"]').count() > 0:
+                        print(f"[debug] repeat: matched svg idx {i}/{n}")
+                        return el
+                except Exception:
+                    continue
+        except Exception as e:
+            print(f"[debug] repeat fallback err: {e}")
+
+        print("[debug] repeat: not found")
+        return None
+
+    def _get_shuffle_state(self, loc):
+        try:
+            val = loc.get_attribute("data-testactive")
+            print(f"[debug] shuffle: data-testactive={val!r}")
+            if val is None:
+                return None
+            v = val.strip().lower()
+            if v == "true":
+                return "on"
+            if v == "false":
+                return "off"
+            return None
+        except Exception:
+            return None
+
+    def _shuffle_click(self, loc):
+        try:
+            loc.evaluate("""b => {
+                const opts = {bubbles: true, cancelable: true, view: window};
+                b.dispatchEvent(new PointerEvent('pointerdown', opts));
+                b.dispatchEvent(new MouseEvent('mousedown', opts));
+                b.dispatchEvent(new PointerEvent('pointerup', opts));
+                b.dispatchEvent(new MouseEvent('mouseup', opts));
+                b.dispatchEvent(new MouseEvent('click', opts));
+            }""")
+            return True
+        except Exception as e:
+            print(f"[debug] shuffle click err: {e}")
+            return False
+
+    def shuffle_on(self):
+        page = self._get_page()
+        if not page:
+            return "Нет соединения с Chrome"
+        loc = self._find_shuffle_button(page)
+        if loc is None:
+            return "Кнопка шафла не найдена"
+
+        cur = self._get_shuffle_state(loc)
+        print(f"[debug] shuffle state before: {cur}")
+
+        if cur == "off":
+            if not self._shuffle_click(loc):
+                return "Не удалось нажать шафл"
+            page.wait_for_timeout(300)
+            return "Шафл включён"
+
+        if cur == "on":
+            print("[debug] shuffle уже вкл — пересоздаю (выкл → вкл)")
+            if not self._shuffle_click(loc):
+                return "Не удалось выключить шафл"
+            page.wait_for_timeout(400)
+            if not self._shuffle_click(loc):
+                return "Не удалось включить шафл"
+            page.wait_for_timeout(300)
+            return "Шафл пересоздан"
+
+        return "Не удалось определить состояние шафла"
+
+    def shuffle_off(self):
+        page = self._get_page()
+        if not page:
+            return "Нет соединения с Chrome"
+        loc = self._find_shuffle_button(page)
+        if loc is None:
+            return "Кнопка шафла не найдена"
+
+        cur = self._get_shuffle_state(loc)
+        print(f"[debug] shuffle state before: {cur}")
+
+        if cur == "on":
+            if not self._shuffle_click(loc):
+                return "Не удалось выключить шафл"
+            page.wait_for_timeout(300)
+            return "Шафл выключен"
+
+        if cur == "off":
+            return "Шафл уже выключен"
+
+        return "Не удалось определить состояние шафла"
+
+    # ---------- repeat ----------
+
+    def _debug_dump_player_buttons(self, page, label=""):
+        try:
+            info = page.evaluate(r"""() => {
+                return Array.from(document.querySelectorAll('button, [role="button"]'))
+                    .filter(b => b.offsetParent)
+                    .map(b => ({
+                        text: (b.textContent || '').trim().slice(0, 30),
+                        testactive: b.getAttribute('data-testactive'),
+                        teststate: b.getAttribute('data-teststate'),
+                        icon: Array.from(b.querySelectorAll('svg'))
+                            .map(s => s.getAttribute('class') || '')
+                            .join(' ').slice(0, 140)
+                    }))
+                    .filter(b =>
+                        b.testactive !== null || b.teststate !== null ||
+                        /shuffle|repeat/i.test(b.icon) ||
+                        /перемеш|повтор|мешив/i.test(b.text)
+                    )
+                    .slice(0, 20);
+            }""")
+            print(f"[debug] {label} dump:")
+            for b in info:
+                print(f"  text={b['text']!r} testactive={b['testactive']} "
+                      f"teststate={b['teststate']} icon={b['icon'][:90]!r}")
+        except Exception as e:
+            print(f"[debug] {label} dump err: {e}")
+
+    def _get_repeat_state(self, loc):
+        """'off' | 'queue' | 'track' | None (значения data-teststate: None/queue/audio)."""
+        try:
+            val = loc.get_attribute("data-teststate")
+            # Атрибут может отсутствовать, быть пустым или "none" — всё это выключенный повтор
+            if val is None or val.strip() == "" or val.lower() in ("none", "off"):
+                return "off"
+            v = val.strip().lower()
+            if v == "queue":
+                return "queue"
+            if v == "audio":
+                return "track"
+            print(f"[debug] repeat: неизвестное data-teststate={val!r}")
+            return "off"
+        except Exception as e:
+            print(f"[debug] repeat state err: {e}")
+            return None
+
+    def _repeat_click(self, loc):
+        try:
+            loc.click(timeout=3000)
+            return True
+        except Exception as e:
+            print(f"[debug] repeat click err: {e}")
+            return False
+
+    def repeat(self, target):
+        """target: 'off' | 'queue' | 'track'. Циклично кликает до нужного."""
+        page = self._get_page()
+        if not page:
+            return "Нет соединения с Chrome"
+        loc = self._find_repeat_button(page)
+        if loc is None:
+            return "Кнопка повтора не найдена"
+
+        cur = self._get_repeat_state(loc)
+        if cur == target:
+            return f"Повтор уже: {self._repeat_label(target)}"
+
+        for _ in range(4):
+            if not self._repeat_click(loc):
+                break
+            page.wait_for_timeout(300)
+            cur = self._get_repeat_state(loc)
+            if cur == target:
+                return f"Повтор: {self._repeat_label(target)}"
+
+        return f"Не удалось переключить повтор в '{target}' (сейчас: {cur})"
+
+    def _repeat_label(self, s):
+        return {"off": "выключен", "queue": "очередь", "track": "трек"}.get(s, s)
+
 
 PLAYLISTS_CACHE = "playlists_cache.json"
 
@@ -1011,3 +1247,8 @@ def register_music_actions(registry, player, playlists):
     registry.register("music.refresh_playlists", refresh_playlists)
     registry.register("music.play_library", player.play_library_from_first)
     registry.register("music.play_library_shuffle", player.play_library_shuffle)
+    registry.register("music.shuffle_on", player.shuffle_on)
+    registry.register("music.shuffle_off", player.shuffle_off)
+    registry.register("music.repeat_off", lambda: player.repeat("off"))
+    registry.register("music.repeat_queue", lambda: player.repeat("queue"))
+    registry.register("music.repeat_track", lambda: player.repeat("track"))
