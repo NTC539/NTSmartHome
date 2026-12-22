@@ -45,7 +45,23 @@
       "phrases": ["обнови плейлисты", "обновить список плейлистов"],
       "actions": [{ "action": "music.refresh_playlists" }]
     },
-    
+    {
+      "name": "play_library",
+      "phrases": [
+        "включи библиотеку", "включи мою музыку", "включи мои треки",
+        "включи все треки", "запусти библиотеку", "играй мою музыку"
+      ],
+      "actions": [{ "action": "music.play_library" }]
+    },
+    {
+      "name": "play_library_shuffle",
+      "phrases": [
+        "перемешай все", "перемешай библиотеку", "включи вперемешку",
+        "включи случайно", "случайную очередь", "перемешай мою музыку"
+      ],
+      "actions": [{ "action": "music.play_library_shuffle" }]
+    },
+
     { "name": "work_mode",
       "phrases": ["режим работы", "рабочий режим"],
       "actions": [
@@ -53,5 +69,6 @@
         { "action": "music.quieter", "params": { "step": "5" } },
         { "action": "say", "params": { "text": "Рабочий режим включён" } }
       ] }
+
   ]
 }

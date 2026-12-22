@@ -559,6 +559,139 @@ class HybridPlayer:
         return "Звук включен"
 
     # ---------- навигация ----------
+    def _get_user_id(self):
+        """Достаёт owner_id пользователя из плейлистов в config.json."""
+        if self.cfg.get("user_id"):
+            return str(self.cfg["user_id"]).lstrip("-")
+        for url in (self.cfg.get("playlists") or {}).values():
+            m = re.search(r"/playlist/(-?\d+)_\d+", str(url))
+            if m:
+                uid = m.group(1)
+                if not uid.startswith("-"):  # отбрасываем сообщества
+                    return uid
+        return None
+
+    def _library_url(self):
+        """URL общей библиотеки пользователя (вкладка 'Моя музыка')."""
+        base = self.cfg.get("vk_url", "https://vk.com/music").rstrip("/")
+        domain = base.split("/music")[0] if "/music" in base else base
+
+        if self.cfg.get("library_url"):
+            return self.cfg["library_url"]
+
+        uid = self._get_user_id()
+        if uid:
+            return f"{domain}/audios{uid}?section=all"
+
+        # fallback — но это и есть «Недавно прослушанные»/«Для вас»
+        return f"{domain}/audios?section=all"
+
+    def _open_library(self, page):
+        """Открывает страницу общей библиотеки пользователя и ждёт загрузки."""
+        url = self._library_url()
+        print(f"[debug] Открываю библиотеку: {url}")
+        page.goto(url, wait_until="domcontentloaded")
+
+        if "login" in page.url or page.locator('input[type="password"]').count():
+            return False, "В этом профиле Chrome нет входа в VK — залогиньтесь один раз"
+
+        try:
+            page.wait_for_function(
+                "() => document.querySelectorAll('[data-vkit-skeleton]').length === 0",
+                timeout=15000
+            )
+            print("[debug] Скелетоны исчезли")
+        except Exception as e:
+            print(f"[debug] Скелетоны: {e}")
+        page.wait_for_timeout(2000)
+        return True, "ok"
+
+    def play_library_from_first(self):
+        """Включает библиотеку с первого трека (не recent)."""
+        page = self._get_page(create=True)
+        ok, msg = self._open_library(page)
+        if not ok:
+            return msg
+
+        before_np = now_playing() or ""
+        before_playing, _ = self._is_playing(page)
+
+        try:
+            # На странице два набора треков:
+            #   1) recent — в горизонтальном скролле, с классом vkui-inline-size
+            #   2) библиотека — вертикальный список, БЕЗ vkui-inline-size
+            all_count = page.locator('[data-audio-id]').count()
+            library_tracks = page.locator(
+                '[data-audio-id]:not([class*="vkui-inline-size"])'
+            )
+            lib_count = library_tracks.count()
+            print(f"[debug] Всего треков: {all_count}, из них в библиотеке: {lib_count}")
+
+            if lib_count == 0:
+                return "Не нашёл треков библиотеки (только recent)"
+
+            first_row = library_tracks.first
+
+            try:
+                first_row.scroll_into_view_if_needed()
+                page.wait_for_timeout(300)
+            except Exception:
+                pass
+            try:
+                first_row.hover()
+                page.wait_for_timeout(300)
+            except Exception:
+                pass
+
+            play_btn = first_row.locator(
+                '[role="button"][aria-label="Начать прослушивание"]'
+            ).first
+            if not play_btn.count():
+                play_btn = first_row.locator('[aria-label="Начать прослушивание"]').first
+            if not play_btn.count():
+                return "Не нашёл кнопку play у первого трека библиотеки"
+
+            print("[debug] Клик по play первого трека библиотеки")
+            play_btn.click(timeout=3000, force=True)
+            self._confirm_queue_replace(page)
+            ok2, info = self._wait_queue_switch(page, before_np, before_playing)
+            if ok2:
+                return f"Играю библиотеку: {info}"
+            return f"Кликнул, но не заиграло ({info})"
+        except Exception as e:
+            return f"Ошибка запуска библиотеки: {e}"
+
+    def play_library_shuffle(self):
+        """Перемешивает и запускает всю библиотеку пользователя."""
+        page = self._get_page(create=True)
+        ok, msg = self._open_library(page)
+        if not ok:
+            return msg
+
+        before_np = now_playing() or ""
+        before_playing, _ = self._is_playing(page)
+
+        for sel in (
+                '[role="button"]:has(svg.vkuiIcon--shuffle_outline_28)',
+                '[role="button"]:has-text("Перемешать все")',
+                'div[role="button"]:has-text("Перемешать")',
+        ):
+            try:
+                loc = page.locator(sel).first
+                if not (loc.count() and loc.is_visible()):
+                    continue
+                print(f"[debug] Перемешать все: {sel}")
+                loc.click(timeout=3000)
+                self._confirm_queue_replace(page)
+                ok2, info = self._wait_queue_switch(page, before_np, before_playing)
+                if ok2:
+                    return f"Перемешиваю: {info}"
+                print(f"[debug] shuffle без эффекта: {info}")
+            except Exception as e:
+                print(f"[debug] {sel}: {e}")
+
+        return "Не нашёл кнопку 'Перемешать все'"
+
     def play_playlist(self, url, name):
         page = self._get_page(create=True)
         print(f"[debug] Открываю {url}")
@@ -876,3 +1009,5 @@ def register_music_actions(registry, player, playlists):
     registry.register("music.unmute", player.unmute)
     registry.register("music.status", status)
     registry.register("music.refresh_playlists", refresh_playlists)
+    registry.register("music.play_library", player.play_library_from_first)
+    registry.register("music.play_library_shuffle", player.play_library_shuffle)
