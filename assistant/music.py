@@ -162,40 +162,29 @@ class HybridPlayer:
             print("[debug] Маркеры плеера не найдены за 8с — продолжаю")
 
     def _is_playing(self, page):
-        """Вернёт (играет: bool, meta: dict|None). Учитывает playbackState."""
+        """Состояние по DOM (кнопка 'Пауза'). Мета — из mediaSession."""
+        meta = None
         try:
             ms = page.evaluate("""() => {
-                const s = navigator.mediaSession;
-                if (!s) return null;
-                const m = s.metadata;
-                return {
-                    state: s.playbackState,
-                    title: m ? (m.title || '') : '',
-                    artist: m ? (m.artist || '') : '',
-                };
+                const m = navigator.mediaSession && navigator.mediaSession.metadata;
+                if (!m) return null;
+                return {title: m.title || '', artist: m.artist || ''};
             }""")
-            if ms:
-                meta = {"title": ms.get("title", ""), "artist": ms.get("artist", "")}
-                if ms.get("state") == "playing":
-                    return True, meta
-                if ms.get("state") == "paused":
-                    return False, meta
+            if ms and (ms.get("title") or ms.get("artist")):
+                meta = ms
         except Exception:
             pass
 
-        # Фолбэк: кнопка "Пауза" в DOM
         try:
             playing = page.evaluate("""() =>
                 Array.from(document.querySelectorAll('button')).some(b => {
-                    const a = (b.getAttribute('aria-label') || '').toLowerCase();
-                    const t = (b.textContent || '').trim().toLowerCase();
-                    return a.includes('пауза') || a.includes('приостанов') ||
-                           t === 'пауза' || t === 'приостановить';
+                    const t = (b.textContent || '').trim();
+                    return t === 'Пауза' || t === 'Приостановить';
                 })
             """)
-            return bool(playing), None
+            return bool(playing), meta
         except Exception:
-            return False, None
+            return False, meta
 
     def _is_toggle_player_button(self, loc) -> bool:
         """True для toggle-кнопок верхнего плеера (play/pause текущей очереди)."""
@@ -325,6 +314,21 @@ class HybridPlayer:
             playing, _ = self._is_playing(page)
             if not playing:
                 return "Уже на паузе"
+            for sel in (
+                    'button[class*="vkit-5RxndQ"]:has-text("Пауза")',
+                    'button:has-text("Пауза")',
+                    'button:has-text("Приостановить")',
+            ):
+                try:
+                    loc = page.locator(sel).first
+                    if loc.count() and loc.is_visible():
+                        print(f"[debug] pause: клик {sel}")
+                        loc.click(timeout=3000)
+                        page.wait_for_timeout(400)
+                        if not self._is_playing(page)[0]:
+                            return "Пауза"
+                except Exception as e:
+                    print(f"[debug] pause: {sel} → {e}")
         self._send_key("play/pause media")
         return "Пауза"
 
@@ -338,6 +342,21 @@ class HybridPlayer:
             playing, _ = self._is_playing(page)
             if playing:
                 return "Уже играет"
+            for sel in (
+                    'button[class*="vkit-5RxndQ"]:has-text("Воспроизвести")',
+                    'button:has-text("Воспроизвести")',
+                    'button[aria-label="Воспроизвести"]',
+            ):
+                try:
+                    loc = page.locator(sel).first
+                    if loc.count() and loc.is_visible():
+                        print(f"[debug] resume: клик {sel}")
+                        loc.click(timeout=3000)
+                        page.wait_for_timeout(400)
+                        if self._is_playing(page)[0]:
+                            return "Играю"
+                except Exception as e:
+                    print(f"[debug] resume: {sel} → {e}")
         self._send_key("play/pause media")
         return "Играю"
 
@@ -376,6 +395,96 @@ class HybridPlayer:
             print(f"[debug] keyboard ошибка: {e}")
             return False
 
+    def _find_volume_slider(self, page):
+        """Находит именно слайдер громкости (не перемотку)."""
+        for sel in (
+                '[role="slider"][aria-valuemax="1"]',
+                '[role="slider"][aria-valuemin="0"][aria-valuemax="1"]',
+        ):
+            try:
+                loc = page.locator(sel).first
+                if loc.count() and loc.is_visible():
+                    return loc
+            except Exception:
+                pass
+        return None
+
+    def _open_volume_popover(self, page):
+        """Открывает поповер громкости (hover/клик по динамику)."""
+        for sel in (
+                'button[aria-label*="Выключить звук"]',
+                'button[aria-label*="Включить звук"]',
+                'button[aria-label*="Звук"]',
+                'button[class*="vkit-LebtUz"]',
+        ):
+            try:
+                loc = page.locator(sel).first
+                if loc.count() and loc.is_visible():
+                    print(f"[debug] volume popover: hover {sel}")
+                    loc.hover()
+                    page.wait_for_timeout(500)
+                    if self._find_volume_slider(page) is None:
+                        loc.click()
+                        page.wait_for_timeout(500)
+                    return True
+            except Exception as e:
+                print(f"[debug] volume popover {sel}: {e}")
+        return False
+
+    def _get_vk_volume(self, page):
+        """Текущая громкость VK (0..100) или None."""
+        sl = self._find_volume_slider(page)
+        if sl is None:
+            self._open_volume_popover(page)
+            sl = self._find_volume_slider(page)
+        if sl is None:
+            return None
+        try:
+            val = sl.get_attribute("aria-valuenow")
+            return int(val) if val is not None else None
+        except Exception:
+            return None
+
+    def _set_vk_volume(self, page, target):
+        """Установить громкость VK (0..100) через клик/drag по слайдеру громкости."""
+        slider = self._find_volume_slider(page)
+        if slider is None:
+            self._open_volume_popover(page)
+            slider = self._find_volume_slider(page)
+        if slider is None:
+            print("[debug] VK volume slider не найден")
+            return False
+
+        try:
+            box = slider.bounding_box()
+            if not box or box["width"] <= 0:
+                return False
+            cur = self._get_vk_volume(page) or 0
+            fraction = max(0.0, min(1.0, target / 100.0))
+            target_x = box["x"] + box["width"] * fraction
+            target_y = box["y"] + box["height"] / 2
+
+            page.mouse.click(target_x, target_y)
+            page.wait_for_timeout(250)
+            new_val = self._get_vk_volume(page)
+            if new_val is not None and abs(new_val - target) <= 5:
+                print(f"[debug] VK volume: {cur} → {new_val} (клик)")
+                return True
+
+            cur_frac = cur / 100.0
+            start_x = box["x"] + box["width"] * cur_frac
+            page.mouse.move(start_x, target_y)
+            page.mouse.down()
+            page.mouse.move(target_x, target_y, steps=6)
+            page.mouse.up()
+            page.wait_for_timeout(250)
+            new_val = self._get_vk_volume(page)
+            print(f"[debug] VK volume: {cur} → {new_val} (drag)")
+            return new_val is not None and abs(new_val - target) <= 5
+        except Exception as e:
+            print(f"[debug] VK volume ошибка: {e}")
+            return False
+
     def _change_volume_js(self, sign, step):
         """Fallback: изменение audio.volume в браузере. Возвращает True, только если реально изменил."""
         page = self._get_page()
@@ -401,20 +510,30 @@ class HybridPlayer:
 
     def louder(self, step=3):
         step = int(step or 3)
-        delta = step * 5  # шаг 3 → 15%
+        delta = step * 5
+        page = self._get_page()
+        if page:
+            cur = self._get_vk_volume(page)
+            if cur is not None:
+                target = min(100, cur + delta)
+                if self._set_vk_volume(page, target):
+                    return f"Громче ({target}%)"
         if self._set_system_volume(+delta):
             return f"Громче на {delta}%"
-        if self._change_volume_js(+1, step):
-            return "Громче (JS)"
         return "Не удалось увеличить громкость"
 
     def quieter(self, step=3):
         step = int(step or 3)
         delta = step * 5
+        page = self._get_page()
+        if page:
+            cur = self._get_vk_volume(page)
+            if cur is not None:
+                target = max(0, cur - delta)
+                if self._set_vk_volume(page, target):
+                    return f"Тише ({target}%)"
         if self._set_system_volume(-delta):
             return f"Тише на {delta}%"
-        if self._change_volume_js(-1, step):
-            return "Тише (JS)"
         return "Не удалось уменьшить громкость"
 
     def mute(self):
