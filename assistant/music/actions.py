@@ -1,14 +1,13 @@
-import pathlib
-from .player import HybridPlayer
-from .playlists import fetch_playlists, load_playlists_cache
-from .constants import PLAYLISTS_CACHE
-from .utils import now_playing
-from .parser import find_best, exact_get
-from typing import Optional
+import logging
+
+from assistant.music.playlists import load_playlists_cache, fetch_playlists
+from assistant.music.player import HybridPlayer
+from assistant.music.parser import find_best, exact_get
+from assistant.music.utils import now_playing
+
+log = logging.getLogger(__name__)
 
 def register_music_actions(registry, player: HybridPlayer, playlists: dict):
-    cache_path = pathlib.Path(PLAYLISTS_CACHE)
-
     def refresh_playlists() -> str:
         page = player._get_page(create=True)
         if not page:
@@ -19,32 +18,25 @@ def register_music_actions(registry, player: HybridPlayer, playlists: dict):
         except Exception as e:
             return f"Ошибка обновления плейлистов: {e}"
 
-
-
-    def resolve_playlist(name: str) -> tuple[Optional[str], Optional[str]]:
-        """Возвращает (url, отображаемое_имя) или (None, None)."""
+    def resolve_playlist(name: str) -> tuple[str | None, str | None]:
         name = name.strip()
         if not name:
             return None, None
         if name.startswith("http"):
             return name, name
 
-        # 1. Точное совпадение в config.json
-        url = exact_get(playlists, name)
-        if url:
-            return url, name
-
         cache = load_playlists_cache()
+        pool = dict(cache)
+        pool.update(playlists)          # config перекрывает кэш при коллизии
 
-        # 2. Точное совпадение в кэше
-        url = exact_get(cache, name)
+        url = exact_get(pool, name)
         if url:
             return url, name
 
-        # 3. Умный fuzzy-матч по кэшу
-        matched, _ = find_best(name, cache.keys())
+        matched, score = find_best(name, pool.keys())
         if matched:
-            return cache[matched], matched
+            log.debug("playlist fuzzy: %r -> %r (score=%.2f)", name, matched, score)
+            return pool[matched], matched
 
         return None, None
 
