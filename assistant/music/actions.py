@@ -3,6 +3,8 @@ from .player import HybridPlayer
 from .playlists import fetch_playlists, load_playlists_cache
 from .constants import PLAYLISTS_CACHE
 from .utils import now_playing
+from .parser import find_best, exact_get
+from typing import Optional
 
 def register_music_actions(registry, player: HybridPlayer, playlists: dict):
     cache_path = pathlib.Path(PLAYLISTS_CACHE)
@@ -17,24 +19,43 @@ def register_music_actions(registry, player: HybridPlayer, playlists: dict):
         except Exception as e:
             return f"Ошибка обновления плейлистов: {e}"
 
-    def play_playlist(name: str) -> str:
+
+
+    def resolve_playlist(name: str) -> tuple[Optional[str], Optional[str]]:
+        """Возвращает (url, отображаемое_имя) или (None, None)."""
         name = name.strip()
+        if not name:
+            return None, None
         if name.startswith("http"):
-            url = name
-        else:
-            url = playlists.get(name)
-            if not url:
-                cache = load_playlists_cache()
-                url = cache.get(name)
-            if not url:
-                cache = load_playlists_cache()
-                for k, v in cache.items():
-                    if name.lower() in k.lower():
-                        url = v
-                        break
-            if not url:
-                return f"Плейлист '{name}' не найден ни в config.json, ни в кэше. Скажи 'обнови плейлисты'."
-        return player.play_playlist(url, name)
+            return name, name
+
+        # 1. Точное совпадение в config.json
+        url = exact_get(playlists, name)
+        if url:
+            return url, name
+
+        cache = load_playlists_cache()
+
+        # 2. Точное совпадение в кэше
+        url = exact_get(cache, name)
+        if url:
+            return url, name
+
+        # 3. Умный fuzzy-матч по кэшу
+        matched, _ = find_best(name, cache.keys())
+        if matched:
+            return cache[matched], matched
+
+        return None, None
+
+    def play_playlist(name: str) -> str:
+        url, matched = resolve_playlist(name)
+        if not url:
+            return (
+                f"Плейлист '{name}' не найден ни в config.json, ни в кэше. "
+                "Скажи 'обнови плейлисты'."
+            )
+        return player.play_playlist(url, matched or name)
 
     def status() -> str:
         np = now_playing()
