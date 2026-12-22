@@ -1,3 +1,5 @@
 ﻿.idea
 chrome-profile
 */__pycache__
+.env
+playlists_cache.json

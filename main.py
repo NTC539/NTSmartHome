@@ -3,8 +3,9 @@ import argparse, json, pathlib
 from assistant.actions import ActionRegistry
 from assistant.engine import CommandEngine
 from assistant.music import (
-    HybridPlayer, ensure_chrome, start_watcher, register_music_actions
+    HybridPlayer, start_watcher, register_music_actions
 )
+from assistant.music.chrome import ensure_chrome
 from assistant.ui import run_cli, run_gui
 
 BASE = pathlib.Path(__file__).resolve().parent
