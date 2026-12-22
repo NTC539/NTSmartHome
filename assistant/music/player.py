@@ -433,18 +433,101 @@ class HybridPlayer:
                 pass
         return "Не нашёл кнопку 'Перемешать все'"
 
-    def play_playlist(self, url: str, name: str) -> str:
-        page = self._get_page(create=True)
-        page.goto(url, wait_until="domcontentloaded")
-        if "login" in page.url or page.locator('input[type="password"]').count():
-            return "В этом профиле Chrome нет входа в VK — залогиньтесь один раз"
+    def play_playlist(self, url, name):
+        """Открывает плейлист в новой вкладке, не прерывая текущую музыку."""
+        # Убеждаемся, что есть подключение к браузеру
+        old_page = self._get_page(create=True)
+        if not old_page:
+            return "Нет соединения с Chrome"
 
-        self._wait_hydrated(page)
-        dismiss_dialogs(page)
-        ok, info = self._click_play(page)
-        if ok:
-            return f"Включаю: {name}"
-        return f"Не удалось запустить {name} (попытка: {info})"
+        # Если открытой VK-вкладки нет — работаем как раньше, без фоновой подготовки
+        has_old = self._browser is not None and self._page is not None and not self._page.is_closed()
+
+        ctx = self._browser.contexts[0]
+        print(f"[debug] Создаю новую вкладку для {url}")
+        new_page = ctx.new_page()
+
+        # Возвращаем фокус на старую — музыка должна продолжать играть
+        if has_old:
+            try:
+                old_page.bring_to_front()
+            except Exception:
+                pass
+
+        try:
+            new_page.goto(url, wait_until="domcontentloaded")
+        except Exception as e:
+            new_page.close()
+            return f"Не удалось открыть {url}: {e}"
+
+        if "login" in new_page.url or new_page.locator('input[type="password"]').count():
+            new_page.close()
+            return ("В этом профиле Chrome нет входа в VK — "
+                    "залогиньтесь один раз в его окне")
+
+        print("[debug] Жду гидратацию новой вкладки")
+        self._wait_hydrated(new_page)
+        dismiss_dialogs(new_page)
+
+        # Ищем и кликаем CTA «Слушать» через JS (не требует фокуса)
+        clicked = new_page.evaluate(r"""() => {
+            const buttons = Array.from(document.querySelectorAll('button'));
+            for (const b of buttons) {
+                const cls = b.className || '';
+                const text = (b.textContent || '').trim();
+                // Пропускаем toggle верхнего плеера
+                if (cls.includes('vkit-5RxndQ')) continue;
+                if (cls.includes('vkit-UiSpgz') && text === 'Слушать') continue;
+                // CTA «Слушать» в vkuiButton с иконкой play_*
+                if (text === 'Слушать' && cls.includes('vkuiButton__host')) {
+                    const icon = b.querySelector('svg');
+                    const iconCls = icon ? (icon.getAttribute('class') || '') : '';
+                    if (iconCls.includes('play')) {
+                        b.click();
+                        return 'cta';
+                    }
+                }
+            }
+            // Fallback: CTA «Воспроизвести»
+            for (const b of buttons) {
+                const text = (b.textContent || '').trim();
+                const cls = b.className || '';
+                if (text === 'Воспроизвести' && cls.includes('vkuiButton__host')) {
+                    b.click();
+                    return 'cta_vospr';
+                }
+            }
+            return 'not_found';
+        }""")
+
+        if clicked == 'not_found':
+            new_page.close()
+            return f"Не нашёл кнопку 'Слушать' для {name}"
+
+        print(f"[debug] Клик по CTA ({clicked}), жду переключение")
+
+        # Даём VK время остановить старую вкладку через синхронизацию
+        new_page.wait_for_timeout(800)
+
+        # Если старая всё ещё играет — останавливаем явно
+        if has_old and not old_page.is_closed():
+            try:
+                old_playing, _ = self._is_playing(old_page)
+                if old_playing:
+                    print("[debug] Старая вкладка всё ещё играет — останавливаю явно")
+                    old_page.evaluate(r"""() => {
+                        document.querySelectorAll('audio').forEach(a => a.pause());
+                    }""")
+            except Exception:
+                pass
+            try:
+                old_page.close()
+            except Exception:
+                pass
+
+        # Обновляем ссылку на активную страницу
+        self._page = new_page
+        return f"Включаю: {name}"
 
     def status(self) -> str:
         page = self._get_page()
