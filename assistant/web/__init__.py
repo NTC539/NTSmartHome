@@ -1,0 +1,1 @@
+﻿from assistant.web.web import AppContext, serve

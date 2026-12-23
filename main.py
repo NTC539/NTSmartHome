@@ -1,11 +1,20 @@
-﻿# main.py
-import argparse, json, pathlib
+﻿import argparse
+import json
+import pathlib
+
 from assistant.actions import ActionRegistry
 from assistant.engine import CommandEngine
-from assistant.music import (
-    HybridPlayer, start_watcher, register_music_actions
-)
-from assistant.music.chrome import ensure_chrome
+
+try:
+    from assistant.light import LightManager, register_light_actions
+except ImportError:
+    from assistant.light.lights import LightManager, register_light_actions
+
+try:
+    from assistant.music import HybridPlayer, start_watcher, register_music_actions
+except ImportError:
+    from assistant.music import HybridPlayer, start_watcher, register_music_actions
+
 from assistant.ui import run_cli, run_gui
 
 BASE = pathlib.Path(__file__).resolve().parent
@@ -13,17 +22,11 @@ BASE = pathlib.Path(__file__).resolve().parent
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--source", choices=["cli", "gui"], default="cli")
+    ap.add_argument("--source", choices=["cli", "gui", "web"], default="cli")
+    ap.add_argument("--port", type=int, default=8090)
     args = ap.parse_args()
-    cfg = json.loads((BASE / "config.json").read_text(encoding="utf-8-sig"))
 
-    # Поднимаем Chrome с отладочным портом, если ещё не запущен
-    try:
-        ensure_chrome(cfg)
-        print(f"[main] Chrome готов (порт {cfg.get('debug_port', 9222)})")
-    except Exception as e:
-        print(f"[main] Не удалось запустить Chrome: {e}")
-        # не выходим — остальное всё равно может работать (медиаклавиши и т.д.)
+    cfg = json.loads((BASE / "config.json").read_text(encoding="utf-8-sig"))
 
     player = HybridPlayer(cfg)
     if cfg.get("watcher", True):
@@ -33,10 +36,32 @@ def main():
     register_music_actions(registry, player, cfg.get("playlists", {}))
     registry.register("say", lambda text="": text)
 
+    # ВАЖНО: именно экземпляр менеджера, а не модуль
+    lights = LightManager(cfg.get("lights", {}), base=BASE)
+    register_light_actions(registry, lights)
+
     engine = CommandEngine(registry)
     engine.load(BASE / "commands.json")
 
-    (run_gui if args.source == "gui" else run_cli)(engine, cfg.get("buttons", []))
+    if args.source == "web":
+        try:
+            from assistant.web import AppContext, serve
+        except ImportError:
+            from assistant.web.web import AppContext, serve
+
+        ctx = AppContext(cfg, engine, registry, lights,
+                         player=player, rebuild_lights=None)
+
+        def rebuild_lights():
+            nonlocal lights
+            lights = LightManager(cfg.get("lights", {}), base=BASE)
+            register_light_actions(registry, lights)
+            ctx.lights = lights
+
+        ctx.rebuild_lights = rebuild_lights
+        serve(ctx, port=args.port)
+    else:
+        (run_gui if args.source == "gui" else run_cli)(engine, cfg.get("buttons", []))
 
 
 if __name__ == "__main__":

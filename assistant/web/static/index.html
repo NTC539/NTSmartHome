@@ -1,0 +1,338 @@
+﻿<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>NTSmartHome</title>
+<style>
+  :root { color-scheme: dark; }
+  body { font: 16px/1.5 system-ui, sans-serif; margin: 0; background: #14161a; color: #e8e8e8; }
+  header { display: flex; gap: 10px; align-items: center; padding: 12px 18px;
+           background: #1d2026; border-bottom: 1px solid #2c313a; flex-wrap: wrap; }
+  header b { margin-right: 14px; font-size: 19px; }
+  nav button { background: #262b33; color: #e8e8e8; border: 0; padding: 10px 20px;
+               border-radius: 7px; cursor: pointer; font-size: 16px; }
+  nav button.on { background: #3d6df9; }
+  main { padding: 18px; max-width: 1100px; margin: 0 auto; }
+  section { display: none; } section.on { display: block; }
+  .card { background: #1d2026; border: 1px solid #2c313a; border-radius: 9px;
+          padding: 14px; margin-bottom: 14px; }
+  .card h3 { margin: 0 0 10px; font-size: 17px; }
+  .card h3 input { font-size: 16px; font-weight: 600; }
+  label { display: block; margin: 10px 0 4px; color: #9aa3b2; font-size: 13px; }
+  textarea, input, select { width: 100%; box-sizing: border-box; background: #12141a;
+    color: #e8e8e8; border: 1px solid #2c313a; border-radius: 6px; padding: 9px 11px;
+    font: 15px/1.45 ui-monospace, Consolas, monospace; }
+  textarea { resize: vertical; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+  .row > * { flex: 0 0 auto; }
+  button.act { background: #2c313a; color: #e8e8e8; border: 0; padding: 9px 16px;
+               border-radius: 6px; cursor: pointer; font-size: 15px; }
+  button.act:hover { background: #39404c; }
+  button.pri { background: #3d6df9; }
+  button.danger { background: #5a2430; }
+  #log { background: #12141a; border: 1px solid #2c313a; border-radius: 7px; padding: 10px;
+         height: 200px; overflow: auto; white-space: pre-wrap;
+         font: 14px/1.55 ui-monospace, Consolas, monospace; }
+  .chip { display: inline-block; padding: 3px 10px; border-radius: 11px; font-size: 13px; margin-right: 6px; }
+  .chip.ok { background: #1d4630; } .chip.bad { background: #5a2430; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; }
+  pre { background: #12141a; padding: 10px; border-radius: 7px; overflow: auto; font-size: 14px; }
+  .hint { color: #9aa3b2; align-self: center; font-size: 14px; }
+</style>
+</head>
+<body>
+<header>
+  <b>NTSmartHome</b>
+  <nav>
+    <button data-tab="remote" class="on">Пульт</button>
+    <button data-tab="commands">Команды</button>
+    <button data-tab="presets">Пресеты</button>
+    <button data-tab="devices">Устройства</button>
+  </nav>
+  <span id="chips"></span>
+</header>
+<main>
+
+<section id="tab-remote" class="on">
+  <div class="card">
+    <label>Команда текстом (тот же путь, что голос/CLI)</label>
+    <div class="row">
+      <input id="cmd-input" placeholder="например: включи плейлист магнум опус" style="flex:1">
+      <button class="act pri" id="cmd-run">Выполнить</button>
+    </div>
+    <label>Быстрые кнопки из config.json</label>
+    <div class="grid" id="quick-buttons"></div>
+    <label>Журнал ответов</label>
+    <div id="log"></div>
+  </div>
+</section>
+
+<section id="tab-commands">
+  <div class="row" style="margin-bottom:12px">
+    <button class="act pri" id="cmd-save">Сохранить команды</button>
+    <button class="act" id="cmd-add">+ команда</button>
+    <span class="hint">Фразы — по строке; действия — JSON; «Выполнить» дёргает команду сразу.</span>
+  </div>
+  <div id="commands-list"></div>
+</section>
+
+<section id="tab-presets">
+  <div class="row" style="margin-bottom:12px">
+    <button class="act pri" id="pre-save">Сохранить пресеты</button>
+    <button class="act" id="pre-add">+ пресет</button>
+    <span class="hint">on: «—» = не трогать; эффект пустой = не менять, «null» = сброс в статику.</span>
+  </div>
+  <div id="presets-list"></div>
+</section>
+
+<section id="tab-devices">
+  <div class="row" style="margin-bottom:12px">
+    <button class="act pri" id="dev-save">Сохранить устройства</button>
+    <button class="act" id="dev-add">+ устройство</button>
+    <button class="act" id="dev-scan">Скан BLE</button>
+    <button class="act" id="dev-status">Статус бэкендов</button>
+  </div>
+  <pre id="dev-out" style="display:none"></pre>
+  <div id="devices-list"></div>
+  <div class="card">
+    <h3>Группы</h3>
+    <label>строки вида «имя: устройство, устройство» или «имя: *»</label>
+    <textarea id="groups-ta" rows="4"></textarea>
+    <h3>Псевдонимы</h3>
+    <label>строки вида «фраза: цель»</label>
+    <textarea id="aliases-ta" rows="4"></textarea>
+    <h3>Цвета</h3>
+    <label>строки вида «имя: r,g,b»</label>
+    <textarea id="colors-ta" rows="6"></textarea>
+  </div>
+</section>
+
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"]/g,
+  c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+async function api(path, method = 'GET', body) {
+  const r = await fetch(path, { method, headers: { 'Content-Type': 'application/json' },
+                                body: body === undefined ? undefined : JSON.stringify(body) });
+  return r.json();
+}
+function log(line) {
+  const l = $('#log');
+  l.textContent += line + '\n';
+  l.scrollTop = l.scrollHeight;
+}
+async function say(text) { log('> ' + text); log((await api('/api/command', 'POST', { text })).response); }
+
+/* ---------- вкладки ---------- */
+document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('nav button').forEach(x => x.classList.toggle('on', x === b));
+  document.querySelectorAll('main section').forEach(s =>
+    s.classList.toggle('on', s.id === 'tab-' + b.dataset.tab));
+});
+
+/* ---------- состояние ---------- */
+async function refreshState() {
+  const st = await api('/api/state');
+  $('#chips').innerHTML = Object.entries(st.backends)
+    .map(([n, ok]) => `<span class="chip ${ok ? 'ok' : 'bad'}">${esc(n)}</span>`).join('');
+  const qb = $('#quick-buttons'); qb.innerHTML = '';
+  (st.buttons || []).forEach(t => {
+    const b = document.createElement('button');
+    b.className = 'act'; b.textContent = t;
+    b.onclick = () => say(t);
+    qb.appendChild(b);
+  });
+}
+
+/* ---------- пульт ---------- */
+$('#cmd-run').onclick = () => { say($('#cmd-input').value); $('#cmd-input').value = ''; };
+$('#cmd-input').addEventListener('keydown', e => { if (e.key === 'Enter') $('#cmd-run').click(); });
+
+/* ---------- команды ---------- */
+function cmdCard(cmd) {
+  const c = document.createElement('div'); c.className = 'card';
+  c.innerHTML = `<h3><input class="c-name" value="${esc(cmd.name)}"></h3>
+    <label>Фразы</label><textarea class="c-ph" rows="3">${esc((cmd.phrases || []).join('\n'))}</textarea>
+    <label>Действия (JSON)</label><textarea class="c-ac" rows="6">${esc(JSON.stringify(cmd.actions || [], null, 1))}</textarea>
+    <div class="row">
+      <button class="act run">Выполнить</button>
+      <button class="act danger del">Удалить</button>
+    </div>`;
+  c.querySelector('.run').onclick = async () =>
+    log((await api('/api/commands/run', 'POST',
+        { name: c.querySelector('.c-name').value })).response);
+  c.querySelector('.del').onclick = () => c.remove();
+  return c;
+}
+async function loadCommands() {
+  const data = await api('/api/commands');
+  const box = $('#commands-list'); box.innerHTML = '';
+  (data.commands || []).forEach(c => box.appendChild(cmdCard(c)));
+}
+$('#cmd-add').onclick = () =>
+  $('#commands-list').appendChild(cmdCard({
+    name: 'new_command', phrases: ['новая фраза'],
+    actions: [{ action: 'say', params: { text: 'заглушка' } }] }));
+$('#cmd-save').onclick = async () => {
+  const cmds = [];
+  for (const c of $('#commands-list').children) {
+    let actions;
+    try { actions = JSON.parse(c.querySelector('.c-ac').value); }
+    catch (e) { alert('Некорректный JSON действий в ' + c.querySelector('.c-name').value); return; }
+    cmds.push({ name: c.querySelector('.c-name').value.trim(),
+                phrases: c.querySelector('.c-ph').value.split('\n').map(s => s.trim()).filter(Boolean),
+                actions });
+  }
+  log('Сохранено команд: ' + (await api('/api/commands', 'PUT', { commands: cmds })).count);
+  loadCommands();
+};
+
+/* ---------- пресеты ---------- */
+function presetRow(t, p) {
+  const onVal = p && p.on === true ? 'true' : (p && p.on === false ? 'false' : '');
+  const r = document.createElement('div'); r.className = 'row';
+  r.innerHTML = `<input class="p-t" list="targets" placeholder="цель" value="${esc(t)}" style="flex:2">
+    <select class="p-on" style="flex:1">
+      <option value="" ${onVal === '' ? 'selected' : ''}>—</option>
+      <option value="true" ${onVal === 'true' ? 'selected' : ''}>вкл</option>
+      <option value="false" ${onVal === 'false' ? 'selected' : ''}>выкл</option>
+    </select>
+    <input class="p-c" placeholder="цвет" value="${esc(p?.color || '')}" style="flex:1">
+    <input class="p-b" type="number" placeholder="ярк %" value="${p?.brightness ?? ''}" style="flex:1">
+    <input class="p-e" placeholder="эффект (null=сброс)" value="${p?.effect === null ? 'null' : esc(p?.effect || '')}" style="flex:1">
+    <button class="act danger p-del">✕</button>`;
+  r.querySelector('.p-del').onclick = () => r.remove();
+  return r;
+}
+function presetCard(name, body) {
+  const c = document.createElement('div'); c.className = 'card';
+  c.innerHTML = `<h3><input class="pr-name" value="${esc(name)}"></h3><div class="rows"></div>
+    <div class="row"><button class="act p-add">+ цель</button>
+    <button class="act apply">Применить</button>
+    <button class="act danger pr-del">Удалить пресет</button></div>`;
+  const rows = c.querySelector('.rows');
+  Object.entries(body || {}).forEach(([t, p]) => rows.appendChild(presetRow(t, p)));
+  c.querySelector('.p-add').onclick = () => rows.appendChild(presetRow('', {}));
+  c.querySelector('.pr-del').onclick = () => c.remove();
+  c.querySelector('.apply').onclick = async () =>
+    log((await api('/api/presets/apply', 'POST',
+        { name: c.querySelector('.pr-name').value })).response);
+  return c;
+}
+async function loadPresets() {
+  const data = await api('/api/presets');
+  const box = $('#presets-list'); box.innerHTML = '';
+  Object.entries(data).forEach(([n, b]) => box.appendChild(presetCard(n, b)));
+  const old = document.getElementById('targets');
+  if (old) old.remove();
+  const dl = document.createElement('datalist'); dl.id = 'targets';
+  const st = await api('/api/state');
+  (st.devices || []).forEach(d => dl.appendChild(new Option(d)));
+  document.body.appendChild(dl);
+}
+$('#pre-add').onclick = () => $('#presets-list').appendChild(presetCard('new_preset', {}));
+$('#pre-save').onclick = async () => {
+  const out = {};
+  for (const c of $('#presets-list').children) {
+    const name = c.querySelector('.pr-name').value.trim();
+    const body = {};
+    for (const r of c.querySelectorAll('.rows .row')) {
+      const t = r.querySelector('.p-t').value.trim();
+      if (!t) continue;
+      const p = {};
+      const on = r.querySelector('.p-on').value;
+      if (on) p.on = on === 'true';
+      if (r.querySelector('.p-c').value.trim()) p.color = r.querySelector('.p-c').value.trim();
+      if (r.querySelector('.p-b').value !== '') p.brightness = +r.querySelector('.p-b').value;
+      const e = r.querySelector('.p-e').value.trim();
+      if (e) p.effect = e === 'null' ? null : e;
+      body[t] = p;
+    }
+    out[name] = body;
+  }
+  await api('/api/presets', 'PUT', out);
+  log('Пресеты сохранены'); loadPresets(); refreshState();
+};
+
+/* ---------- устройства ---------- */
+function devCard(name, spec) {
+  const c = document.createElement('div'); c.className = 'card';
+  c.innerHTML = `<h3><input class="d-name" value="${esc(name)}"></h3>
+    <label>Бэкенд</label>
+    <select class="d-be">${['openrgb','ble_duoco','ble_istrip'].map(b =>
+      `<option ${spec.backend === b ? 'selected' : ''}>${b}</option>`).join('')}</select>
+    <label>Фильтр имён OpenRGB (через запятую)</label>
+    <input class="d-f" value="${esc((spec.filter || []).join(', '))}">
+    <label>BLE-адрес</label>
+    <input class="d-a" value="${esc(spec.address || '')}">
+    <div class="row">
+      <button class="act t-w">Тест: белый</button>
+      <button class="act t-off">Выкл</button>
+      <button class="act danger d-del">Удалить</button>
+    </div>`;
+  const target = () => c.querySelector('.d-name').value.trim();
+  c.querySelector('.t-w').onclick = async () =>
+    log((await api('/api/lights/test', 'POST', { target: target(), color: 'белый' })).response);
+  c.querySelector('.t-off').onclick = async () =>
+    log((await api('/api/lights/test', 'POST', { target: target(), on: false })).response);
+  c.querySelector('.d-del').onclick = () => c.remove();
+  return c;
+}
+function parseLines(ta) {
+  const out = {};
+  ta.value.split('\n').forEach(l => {
+    const i = l.indexOf(':'); if (i < 1) return;
+    out[l.slice(0, i).trim()] = l.slice(i + 1).trim();
+  });
+  return out;
+}
+async function loadDevices() {
+  const L = await api('/api/lights');
+  const box = $('#devices-list'); box.innerHTML = '';
+  Object.entries(L.devices || {}).forEach(([n, s]) => box.appendChild(devCard(n, s)));
+  $('#groups-ta').value = Object.entries(L.groups || {})
+    .map(([k, v]) => `${k}: ${v === '*' ? '*' : v.join(', ')}`).join('\n');
+  $('#aliases-ta').value = Object.entries(L.aliases || {})
+    .map(([k, v]) => `${k}: ${v}`).join('\n');
+  $('#colors-ta').value = Object.entries(L.colors || {})
+    .map(([k, v]) => `${k}: ${v.join(',')}`).join('\n');
+}
+$('#dev-add').onclick = () =>
+  $('#devices-list').appendChild(devCard('new_device', { backend: 'openrgb', filter: [] }));
+$('#dev-save').onclick = async () => {
+  const devices = {};
+  for (const c of $('#devices-list').children) {
+    devices[c.querySelector('.d-name').value.trim()] = {
+      backend: c.querySelector('.d-be').value,
+      filter: c.querySelector('.d-f').value.split(',').map(s => s.trim()).filter(Boolean),
+      address: c.querySelector('.d-a').value.trim(),
+    };
+  }
+  const groups = {};
+  Object.entries(parseLines($('#groups-ta'))).forEach(([k, v]) =>
+    groups[k] = v === '*' ? '*' : v.split(',').map(s => s.trim()).filter(Boolean));
+  const colors = {};
+  Object.entries(parseLines($('#colors-ta'))).forEach(([k, v]) =>
+    colors[k] = v.split(',').map(x => +x.trim()));
+  const L = { devices, groups, colors, aliases: parseLines($('#aliases-ta')),
+              backends: (await api('/api/lights')).backends };
+  await api('/api/lights', 'PUT', L);
+  log('Устройства сохранены, менеджер пересобран'); loadDevices(); refreshState();
+};
+$('#dev-scan').onclick = async () => {
+  const pre = $('#dev-out'); pre.style.display = 'block';
+  pre.textContent = 'Сканирую…';
+  pre.textContent = (await api('/api/lights/discover', 'POST')).response;
+};
+$('#dev-status').onclick = async () => {
+  const pre = $('#dev-out'); pre.style.display = 'block';
+  pre.textContent = (await api('/api/lights/status', 'POST')).response;
+};
+
+/* ---------- старт ---------- */
+refreshState(); loadCommands(); loadPresets(); loadDevices();
+setInterval(refreshState, 15000);
+</script>
+</body>
+</html>

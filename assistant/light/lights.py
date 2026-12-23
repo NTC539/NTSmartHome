@@ -1,4 +1,6 @@
-﻿import json
+﻿
+import json
+import pathlib
 import threading
 
 
@@ -21,10 +23,11 @@ class LightBackend:
 class OpenRGBBackend(LightBackend):
     name = "openrgb"
 
-    def __init__(self, cfg):
-        self.cfg = cfg
-        self._client = None
-        self._lock = threading.Lock()
+    def __init__(self, cfg, base=None):
+        self.cfg = cfg or {}
+        self.base = base
+        self.presets_path = (base or pathlib.Path.cwd()) / self.cfg.get(
+            "presets_file", "light_presets.json")
 
     def _connect(self):
         if self._client:
@@ -113,11 +116,13 @@ class _BleSlotBackend(LightBackend):
             return self._drv
         import importlib
         try:
-            mod = importlib.import_module(f"assistant.drivers.{self.module}")
+            mod = importlib.import_module(f"assistant.light.drivers.{self.module}")
         except ImportError:
-            raise DriverMissing(f"модуль assistant.drivers.{self.module} не найден")
+            raise DriverMissing(
+                f"модуль assistant.light.drivers.{self.module} не найден")
         if not callable(getattr(mod, "set_state", None)):
-            raise DriverMissing(f"assistant/drivers/{self.module}.py — заглушка")
+            raise DriverMissing(
+                f"assistant/light/drivers/{self.module}.py — заглушка")
         self._drv = mod
         return mod
 
@@ -153,6 +158,8 @@ class LightManager:
     def __init__(self, cfg, base=None):
         self.cfg = cfg or {}
         self.base = base
+        self.presets_path = (base or pathlib.Path.cwd()) / self.cfg.get(
+            "presets_file", "light_presets.json")
         self.backends = {}
         spec = self.cfg.get("backends", {})
         if spec.get("openrgb", {}).get("enabled"):
@@ -166,6 +173,7 @@ class LightManager:
                          for k, v in self.cfg.get("aliases", {}).items()}
         self.presets = self._load_presets()
 
+
     # --- справочники ---
     @staticmethod
     def _norm(s):
@@ -173,13 +181,11 @@ class LightManager:
 
     def _load_presets(self):
         p = dict(self.cfg.get("presets", {}))
-        if self.base:
-            f = self.base / "light_presets.json"
-            if f.exists():
-                try:
-                    p.update(json.loads(f.read_text(encoding="utf-8-sig")))
-                except Exception:
-                    pass
+        if self.presets_path.exists():
+            try:
+                p.update(json.loads(self.presets_path.read_text(encoding="utf-8-sig")))
+            except Exception:
+                pass
         return {self._norm(k): v for k, v in p.items()}
 
     def resolve_color(self, raw):
@@ -288,7 +294,7 @@ class LightManager:
         return "Устройства:\n" + "\n".join(lines)
 
     def discover(self):
-        from assistant.drivers import bleak_tools
+        from assistant.light.drivers import bleak_tools
         lines = []
         for bn, be in self.backends.items():
             if not bn.startswith("ble"):

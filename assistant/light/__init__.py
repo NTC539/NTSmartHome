@@ -1,0 +1,1 @@
+﻿from assistant.light.lights import LightManager, register_light_actions, DriverMissing

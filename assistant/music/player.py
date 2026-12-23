@@ -68,30 +68,71 @@ class HybridPlayer:
         except Exception:
             print("[debug] Маркеры плеера не найдены за 8с — продолжаю")
 
+    def _player_root(self, page):
+        for sel in (
+                '[role="button"][aria-label="Аудиоплеер"]',
+                '[aria-label="Аудиоплеер"]',
+                'div[class*="AudioPlayer"]',
+        ):
+            try:
+                loc = page.locator(sel).first
+                if loc.count():
+                    return loc
+            except Exception:
+                pass
+        return None
+
+    def _ensure_player_page(self):
+        """Возвращает вкладку, где реально есть плеер."""
+        page = self._get_page(create=False)
+        if page and self._player_root(page):
+            return page
+
+        # Ищем среди всех VK-вкладок
+        if self._browser:
+            for p in self._browser.contexts[0].pages:
+                try:
+                    if self.VK_URL.search(p.url) and self._player_root(p):
+                        self._page = p
+                        print(f"[debug] переключился на вкладку с плеером: {p.url}")
+                        return p
+                except Exception:
+                    pass
+
+        # Нет плеера нигде — открываем music
+        page = self._get_page(create=True)
+        if page:
+            try:
+                page.goto(self.cfg.get("vk_url", "https://vk.com/music"),
+                          wait_until="domcontentloaded")
+                page.wait_for_timeout(2500)
+            except Exception:
+                pass
+        return page
+
     # --- State Checks ---
     def _is_playing(self, page):
-        meta = None
         try:
-            ms = page.evaluate("""() => {
-                const m = navigator.mediaSession && navigator.mediaSession.metadata;
-                if (!m) return null;
-                return {title: m.title || '', artist: m.artist || ''};
+            playing = page.evaluate(r"""() => {
+                const aria = '[aria-label="Пауза"], [aria-label="Приостановить"], ' +
+                             '[aria-label*="Пауза"], [aria-label*="Приостановить"]';
+                if (document.querySelector(aria)) return true;
+                return Array.from(document.querySelectorAll('button, [role="button"]'))
+                    .some(b => {
+                        const t = (b.textContent || '').trim();
+                        return t === 'Пауза' || t === 'Приостановить';
+                    });
             }""")
-            if ms and (ms.get("title") or ms.get("artist")):
-                meta = ms
+            if playing:
+                return True, None
+            # фолбэк — MediaSession
+            ms = page.evaluate("""() => {
+                const s = navigator.mediaSession;
+                return s ? s.playbackState : null;
+            }""")
+            return (ms == "playing"), None
         except Exception:
-            pass
-
-        try:
-            playing = page.evaluate("""() =>
-                Array.from(document.querySelectorAll('button')).some(b => {
-                    const t = (b.textContent || '').trim();
-                    return t === 'Пауза' || t === 'Приостановить';
-                })
-            """)
-            return bool(playing), meta
-        except Exception:
-            return False, meta
+            return False, None
 
     def _is_toggle_player_button(self, loc) -> bool:
         try:
@@ -191,63 +232,34 @@ class HybridPlayer:
         return False
 
     def pause(self) -> str:
-        page = self._get_page()
+        page = self._ensure_player_page()
         if page:
             playing, _ = self._is_playing(page)
             if not playing:
                 return "Уже на паузе"
 
-            selectors = (
-                'button:has-text("Приостановить")',
-                'button:has-text("Пауза")',
-                'button[aria-label="Пауза"]',
-                'button[aria-label="Приостановить"]',
-            )
-
-            for sel in selectors:
+            for sel in (
+                    '[aria-label="Пауза"]',
+                    '[aria-label="Приостановить"]',
+                    '[aria-label*="Пауза"]',
+                    '[aria-label*="Приостановить"]',
+                    'button:has-text("Пауза")',
+                    '[role="button"]:has-text("Пауза")',
+                    'button:has-text("Приостановить")',
+            ):
                 try:
-                    locs = page.locator(sel)
-                    n = locs.count()
+                    loc = page.locator(sel).first
+                    if loc.count() and loc.is_visible():
+                        loc.evaluate("b => b.click()")
+                        page.wait_for_timeout(400)
+                        if not self._is_playing(page)[0]:
+                            print(f"[debug] pause: clicked {sel}")
+                            return "Пауза"
                 except Exception as e:
-                    print(f"[debug] pause: locator err {sel}: {e}")
-                    continue
+                    print(f"[debug] pause {sel}: {e}")
 
-                for i in range(n):
-                    el = locs.nth(i)
-                    try:
-                        if not el.is_visible():
-                            continue
-                    except Exception:
-                        continue
-
-                    # 1) JS-клик — обходит оверлеи (как в shuffle toggle)
-                    try:
-                        el.evaluate("b => b.click()")
-                        print(f"[debug] pause: JS click {sel}[{i}/{n}]")
-                        if self._wait_not_playing(page, timeout_s=1.5):
-                            return "Пауза"
-                    except Exception as e:
-                        print(f"[debug] pause: JS click err {sel}[{i}]: {e}")
-
-                    # 2) Реальный клик — если JS не сработал
-                    try:
-                        el.click(timeout=1500)
-                        print(f"[debug] pause: real click {sel}[{i}/{n}]")
-                        if self._wait_not_playing(page, timeout_s=1.5):
-                            return "Пауза"
-                    except Exception as e:
-                        msg = str(e).splitlines()[0]
-                        print(f"[debug] pause: real click err {sel}[{i}]: {msg}")
-        else:
-            print("[debug] pause: нет страницы — только медиаклавиша")
-
-        # 3) Фолбэк — медиаклавиша
         self._send_key("play/pause media")
-        page2 = self._get_page()
-        if page2:
-            if self._wait_not_playing(page2, timeout_s=1.5):
-                return "Пауза (media key)"
-        return "Пауза не подтверждена (media key не сработал)"
+        return "Пауза (media key)"
 
     def resume(self) -> str:
         page = self._get_page()
@@ -332,21 +344,21 @@ class HybridPlayer:
         return None
 
     def _open_volume_popover(self, page) -> bool:
-        """Открывает поповер громкости. Клик по динамику НЕ делаем (это mute toggle)."""
         for sel in (
-                'button[aria-label*="Выключить звук"]',
-                'button[aria-label*="Включить звук"]',
-                'button[aria-label*="Звук"]',
+                '[aria-label*="Выключить звук"]',
+                '[aria-label*="Включить звук"]',
+                '[aria-label*="Звук"]',
+                'button[aria-label*="звук"]',
+                '[role="button"][aria-label*="звук"]',
         ):
             try:
                 loc = page.locator(sel).first
                 if loc.count() and loc.is_visible():
                     loc.hover()
-                    page.wait_for_timeout(500)
+                    page.wait_for_timeout(600)
                     if self._find_volume_slider(page) is not None:
                         return True
-                    # второй hover — иногда нужно чуть подождать дольше
-                    page.wait_for_timeout(500)
+                    page.wait_for_timeout(400)
                     if self._find_volume_slider(page) is not None:
                         return True
             except Exception:
@@ -443,7 +455,7 @@ class HybridPlayer:
 
     def louder(self, step: int = 3) -> str:
         delta = int(step or 3) * 5
-        page = self._get_page()
+        page = self._ensure_player_page()
         if page:
             cur = self._get_vk_volume(page)
             if cur is not None:
@@ -456,7 +468,7 @@ class HybridPlayer:
 
     def quieter(self, step: int = 3) -> str:
         delta = int(step or 3) * 5
-        page = self._get_page()
+        page = self._ensure_player_page()
         if page:
             cur = self._get_vk_volume(page)
             if cur is not None:
@@ -1210,15 +1222,6 @@ class HybridPlayer:
         return f"Сейчас играет: {np}" if np else "Ничего не играет или не удалось прочитать трек"
 
     # --- Shuffle & Repeat ---
-    def _find_shuffle_button(self, page):
-        try:
-            loc = page.locator('button[data-testactive]').filter(has_text="Слушать вперемешку")
-            for i in range(loc.count()):
-                if loc.nth(i).is_visible():
-                    return loc.nth(i)
-        except Exception:
-            pass
-        return None
 
     def _get_shuffle_state(self, loc) -> str | None:
         try:
@@ -1267,13 +1270,41 @@ class HybridPlayer:
         return "Шафл уже выключен" if cur == "off" else "Не удалось изменить состояние шафла"
 
     def _find_repeat_button(self, page):
-        try:
-            loc = page.locator('button[data-teststate]')
-            for i in range(loc.count()):
-                if loc.nth(i).is_visible():
-                    return loc.nth(i)
-        except Exception:
-            pass
+        root = self._player_root(page)
+        base = root if root else page
+        for sel in (
+                '[data-teststate]',
+                '[role="button"][aria-label*="Повтор"]',
+                'button[aria-label*="Повтор"]',
+                'button:has(svg[class*="repeat"])',
+                '[role="button"]:has(svg[class*="repeat"])',
+                'button:has-text("Повторять")',
+                '[role="button"]:has-text("Повторять")',
+        ):
+            try:
+                loc = base.locator(sel).first
+                if loc.count() and loc.is_visible():
+                    return loc
+            except Exception:
+                pass
+        return None
+
+    def _find_shuffle_button(self, page):
+        root = self._player_root(page)
+        base = root if root else page
+        for sel in (
+                '[data-testactive]:has(svg[class*="shuffle"])',
+                '[role="button"]:has(svg[class*="shuffle"])',
+                'button:has(svg[class*="shuffle"])',
+                'button:has-text("Слушать вперемешку")',
+                'button:has-text("Перемешать")',
+        ):
+            try:
+                loc = base.locator(sel).first
+                if loc.count() and loc.is_visible():
+                    return loc
+            except Exception:
+                pass
         return None
 
     def _get_repeat_state(self, loc) -> str:
