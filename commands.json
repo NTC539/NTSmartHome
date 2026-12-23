@@ -151,7 +151,58 @@
         { "action": "music.search_play_next",
           "params": { "query": "{query}" } }
       ]
-    }
+    },
+    { "name": "scene_work",
+      "phrases": ["режим работы", "рабочий режим"],
+      "actions": [
+        { "action": "music.play_playlist", "params": { "name": "для работы" } },
+        { "action": "lights.preset", "params": { "name": "work" } },
+        { "action": "say", "params": { "text": "Рабочий режим включён" } }
+      ] },
+
+    { "name": "preset_apply",
+      "phrases": ["пресет {name}", "включи пресет {name}", "режим {name}"],
+      "actions": [{ "action": "lights.preset", "params": { "name": "{name}" } }] },
+
+    { "name": "presets_list",
+      "phrases": ["список пресетов", "какие пресеты"],
+      "actions": [{ "action": "lights.presets_list" }] },
+
+    { "name": "devices_list",
+      "phrases": ["список устройств", "какие устройства света"],
+      "actions": [{ "action": "lights.devices_list" }] },
+
+    { "name": "discover",
+      "phrases": ["найди устройства света", "обнови устройства света"],
+      "actions": [{ "action": "lights.discover" }] },
+
+    { "name": "light_on",
+      "phrases": ["включи свет {target}", "включи подсветку {target}"],
+      "actions": [{ "action": "lights.on", "params": { "target": "{target}" } }] },
+
+    { "name": "light_off",
+      "phrases": ["выключи свет {target}", "выключи подсветку {target}",
+                  "выключи весь свет", "погаси всё"],
+      "actions": [{ "action": "lights.off", "params": { "target": "{target|все}" } }] },
+
+    { "name": "light_color",
+      "phrases": ["сделай {target} {color}", "{target} {color} цвет"],
+      "actions": [{ "action": "lights.set",
+                    "params": { "target": "{target}", "color": "{color}" } }] },
+
+    { "name": "light_bright",
+      "phrases": ["{target} яркость {brightness}", "{target} на {brightness} процентов"],
+      "actions": [{ "action": "lights.set",
+                    "params": { "target": "{target}", "brightness": "{brightness}" } }] },
+
+    { "name": "light_effect",
+      "phrases": ["{target} эффект {effect}", "на {target} {effect}"],
+      "actions": [{ "action": "lights.set",
+                    "params": { "target": "{target}", "effect": "{effect}" } }] },
+
+    { "name": "light_status",
+      "phrases": ["что со светом", "статус света"],
+      "actions": [{ "action": "lights.status" }] }
 
   ]
 }

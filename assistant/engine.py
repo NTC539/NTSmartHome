@@ -127,3 +127,10 @@ class CommandEngine:
             if resp:
                 replies.append(resp)
         return " | ".join(replies) if replies else "Готово"
+
+    def run_by_name(self, name: str) -> str:
+        """Выполнить команду из commands.json по внутреннему имени (для веб-кнопки «Выполнить»)."""
+        for cmd_name, _rx, actions in self._commands:
+            if cmd_name == name:
+                return self._run(cmd_name, actions, {})
+        return f"Команда '{name}' не найдена"
