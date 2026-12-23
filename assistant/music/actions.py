@@ -55,13 +55,16 @@ def register_music_actions(registry, player: HybridPlayer, playlists: dict):
             return f"Сейчас играет: {np}"
         return player.status()
 
-    registry.register("music.play_playlist", play_playlist)
+    registry.register("music.play_playlist", lambda name="": play_playlist(name),
+                      schema={"name": {"type": "str", "default": ""}})
     registry.register("music.pause", player.pause)
     registry.register("music.resume", player.resume)
     registry.register("music.next", player.next)
     registry.register("music.prev", player.prev)
-    registry.register("music.louder", lambda step="3": player.louder(step))
-    registry.register("music.quieter", lambda step="3": player.quieter(step))
+    registry.register("music.louder", lambda step="3": player.louder(step),
+                      schema={"step": {"type": "int", "default": 3}})
+    registry.register("music.quieter", lambda step="3": player.quieter(step),
+                      schema={"step": {"type": "int", "default": 3}})
     registry.register("music.mute", player.mute)
     registry.register("music.unmute", player.unmute)
     registry.register("music.status", status)
@@ -76,10 +79,14 @@ def register_music_actions(registry, player: HybridPlayer, playlists: dict):
     registry.register("music.queue_toggle", player.queue_toggle)
     registry.register("music.queue_open", player.queue_open)
     registry.register("music.queue_close", player.queue_close)
-    registry.register("music.queue_play", lambda name: player.queue_play(name))
-    registry.register("music.queue_remove", lambda name: player.queue_remove(name))
+    registry.register("music.queue_play", lambda name="": player.queue_play(name),
+                      schema={"name": {"type": "str", "default": ""}})
+    registry.register("music.queue_remove", lambda name="": player.queue_remove(name),
+                      schema={"name": {"type": "str", "default": ""}})
     registry.register("music.queue_list", player.queue_list)
     registry.register("music.search_play_first",
-                      lambda query="": player.search_play_first(query))
+                      lambda query="": player.search_play_first(query),
+                      schema={"query": {"type": "str", "default": ""}})
     registry.register("music.search_play_next",
-                      lambda query="": player.search_play_next(query))
+                      lambda query="": player.search_play_next(query),
+                      schema={"query": {"type": "str", "default": ""}})

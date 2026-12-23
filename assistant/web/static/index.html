@@ -12,12 +12,12 @@
   nav button { background: #262b33; color: #e8e8e8; border: 0; padding: 10px 20px;
                border-radius: 7px; cursor: pointer; font-size: 16px; }
   nav button.on { background: #3d6df9; }
-  main { padding: 18px; max-width: 1100px; margin: 0 auto; }
+  main { padding: 18px; max-width: 1150px; margin: 0 auto; }
   section { display: none; } section.on { display: block; }
   .card { background: #1d2026; border: 1px solid #2c313a; border-radius: 9px;
           padding: 14px; margin-bottom: 14px; }
-  .card h3 { margin: 0 0 10px; font-size: 17px; }
-  .card h3 input { font-size: 16px; font-weight: 600; }
+  .card h3 { margin: 0 0 10px; font-size: 17px; display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+  .card h3 input { font-size: 16px; font-weight: 600; flex: 1; }
   label { display: block; margin: 10px 0 4px; color: #9aa3b2; font-size: 13px; }
   textarea, input, select { width: 100%; box-sizing: border-box; background: #12141a;
     color: #e8e8e8; border: 1px solid #2c313a; border-radius: 6px; padding: 9px 11px;
@@ -30,14 +30,27 @@
   button.act:hover { background: #39404c; }
   button.pri { background: #3d6df9; }
   button.danger { background: #5a2430; }
+  button.ok { background: #1d4630; }
   #log { background: #12141a; border: 1px solid #2c313a; border-radius: 7px; padding: 10px;
-         height: 200px; overflow: auto; white-space: pre-wrap;
+         height: 220px; overflow: auto; white-space: pre-wrap;
          font: 14px/1.55 ui-monospace, Consolas, monospace; }
   .chip { display: inline-block; padding: 3px 10px; border-radius: 11px; font-size: 13px; margin-right: 6px; }
   .chip.ok { background: #1d4630; } .chip.bad { background: #5a2430; }
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; }
   pre { background: #12141a; padding: 10px; border-radius: 7px; overflow: auto; font-size: 14px; }
   .hint { color: #9aa3b2; align-self: center; font-size: 14px; }
+  .search { padding: 10px 14px; font-size: 16px; margin-bottom: 12px; }
+  .param-grid { display: grid; grid-template-columns: 140px 100px 1fr 100px; gap: 6px; align-items: center;
+                margin-top: 6px; }
+  .param-grid > label { margin: 0; color: #9aa3b2; font-size: 13px; }
+  .phrases { font-size: 13px; color: #9aa3b2; margin: 4px 0; }
+  .phrases span { display: inline-block; background: #262b33; padding: 2px 8px;
+                  border-radius: 4px; margin-right: 4px; margin-bottom: 2px; }
+  .action-block { background: #12141a; border: 1px solid #2c313a; border-radius: 6px;
+                  padding: 10px; margin-top: 8px; }
+  .action-block .ah { display: flex; gap: 6px; align-items: center; }
+  .action-block .ah select { flex: 1; }
+  .empty { color: #9aa3b2; text-align: center; padding: 20px; }
 </style>
 </head>
 <body>
@@ -55,15 +68,13 @@
 
 <section id="tab-remote" class="on">
   <div class="card">
-    <label>Команда текстом (тот же путь, что голос/CLI)</label>
+    <label>Команда текстом (то же, что голос/CLI)</label>
     <div class="row">
       <input id="cmd-input" placeholder="например: включи плейлист магнум опус" style="flex:1">
       <button class="act pri" id="cmd-run">Выполнить</button>
     </div>
     <label>Быстрые кнопки из config.json</label>
     <div class="grid" id="quick-buttons"></div>
-    <label>Журнал ответов</label>
-    <div id="log"></div>
   </div>
 </section>
 
@@ -71,8 +82,9 @@
   <div class="row" style="margin-bottom:12px">
     <button class="act pri" id="cmd-save">Сохранить команды</button>
     <button class="act" id="cmd-add">+ команда</button>
-    <span class="hint">Фразы — по строке; действия — JSON; «Выполнить» дёргает команду сразу.</span>
+    <span class="hint">Поиск, запуск с параметрами и редактор действий — ниже.</span>
   </div>
+  <input id="cmd-search" class="search" placeholder="Поиск по имени / фразам / действиям…">
   <div id="commands-list"></div>
 </section>
 
@@ -106,7 +118,11 @@
     <textarea id="colors-ta" rows="6"></textarea>
   </div>
 </section>
-
+<div class="card">
+  <label>Журнал ответов (общий для всех вкладок)</label>
+  <div id="log"></div>
+  <div class="row"><button class="act" id="log-clear">Очистить</button></div>
+</div>
 </main>
 <script>
 const $ = s => document.querySelector(s);
@@ -132,6 +148,7 @@ document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
 });
 
 /* ---------- состояние ---------- */
+let SCHEMAS = {};
 async function refreshState() {
   const st = await api('/api/state');
   $('#chips').innerHTML = Object.entries(st.backends)
@@ -143,50 +160,233 @@ async function refreshState() {
     b.onclick = () => say(t);
     qb.appendChild(b);
   });
+  SCHEMAS = await api('/api/actions');
 }
 
 /* ---------- пульт ---------- */
+$('#log-clear').onclick = () => { $('#log').textContent = ''; };
 $('#cmd-run').onclick = () => { say($('#cmd-input').value); $('#cmd-input').value = ''; };
 $('#cmd-input').addEventListener('keydown', e => { if (e.key === 'Enter') $('#cmd-run').click(); });
 
-/* ---------- команды ---------- */
+/* ---------- команды: карточка с поиском, запуском и редактором действий ---------- */
+function actionBlockHtml(action) {
+  const actionName = action.action || '';
+  const params = action.params || {};
+  const schema = SCHEMAS[actionName] || { params: [] };
+  let html = `<div class="action-block">
+    <div class="ah">
+      <select class="a-name">
+        <option value="">-- действие --</option>
+        ${Object.keys(SCHEMAS).sort().map(n =>
+          `<option ${n === actionName ? 'selected' : ''}>${esc(n)}</option>`).join('')}
+      </select>
+      <button class="act danger a-del">✕</button>
+    </div>
+    <div class="a-params"></div>
+  </div>`;
+  return html;
+}
+
+function renderActionParams(block) {
+  const name = block.querySelector('.a-name').value;
+  const schema = SCHEMAS[name] || { params: [] };
+  const action = block._action;
+  const host = block.querySelector('.a-params');
+  host.innerHTML = '';
+  if (!schema.params.length) return;
+  const g = document.createElement('div'); g.className = 'param-grid';
+  for (const p of schema.params) {
+    const raw = (action.params || {})[p.name];
+    let mode, val, def = '';
+    if (raw === undefined || raw === null || raw === '') {
+      mode = 'none'; val = '';
+    } else if (typeof raw === 'string' && /^\{[^}]+\}$/.test(raw)) {
+      mode = 'slot';
+      const inner = raw.slice(1, -1);
+      const i = inner.indexOf('|');
+      if (i >= 0) { val = inner.slice(0, i); def = inner.slice(i + 1); }
+      else { val = inner; }
+    } else {
+      mode = 'static'; val = String(raw);
+    }
+    const lbl = document.createElement('label');
+    lbl.textContent = p.name + (p.default !== undefined ? ` (=${p.default})` : '');
+    g.appendChild(lbl);
+
+    const modeSel = document.createElement('select');
+    modeSel.dataset.pname = p.name;
+    modeSel.dataset.role = 'mode';
+    for (const opt of [['none','—'], ['static','статика'], ['slot','слот {…}']]) {
+      const o = document.createElement('option');
+      o.value = opt[0]; o.textContent = opt[1];
+      if (mode === opt[0]) o.selected = true;
+      modeSel.appendChild(o);
+    }
+    g.appendChild(modeSel);
+
+    const valInp = document.createElement('input');
+    valInp.dataset.pname = p.name;
+    valInp.dataset.role = 'value';
+    valInp.value = val;
+    valInp.placeholder = p.type === 'int' ? 'число' :
+                         p.type === 'bool' ? 'true/false/1/0' : 'значение или имя слота';
+    g.appendChild(valInp);
+
+    const defInp = document.createElement('input');
+    defInp.dataset.pname = p.name;
+    defInp.dataset.role = 'default';
+    defInp.placeholder = 'дефолт (опц.)';
+    defInp.value = def;
+    g.appendChild(defInp);
+  }
+  host.appendChild(g);
+
+  host.querySelectorAll('select[data-role="mode"]').forEach(s => {
+    s.onchange = () => {
+      const defInp = host.querySelector(`input[data-role="default"][data-pname="${s.dataset.pname}"]`);
+      defInp.style.display = s.value === 'slot' ? '' : 'none';
+    };
+    s.onchange();
+  });
+}
+
+function readAction(block) {
+  const name = block.querySelector('.a-name').value;
+  const host = block.querySelector('.a-params');
+  const params = {};
+  host.querySelectorAll('select[data-role="mode"]').forEach(s => {
+    const pname = s.dataset.pname;
+    const mode = s.value;
+    if (mode === 'none') return;
+    const v = host.querySelector(`input[data-role="value"][data-pname="${pname}"]`).value.trim();
+    const d = host.querySelector(`input[data-role="default"][data-pname="${pname}"]`).value.trim();
+    if (mode === 'slot') {
+      params[pname] = d ? `{${v}|${d}}` : `{${v}}`;
+    } else {
+      // попытка привести к числу/булю
+      if (/^-?\d+$/.test(v)) params[pname] = +v;
+      else if (v === 'true') params[pname] = true;
+      else if (v === 'false') params[pname] = false;
+      else params[pname] = v;
+    }
+  });
+  return { action: name, params };
+}
+
 function cmdCard(cmd) {
-  const c = document.createElement('div'); c.className = 'card';
-  c.innerHTML = `<h3><input class="c-name" value="${esc(cmd.name)}"></h3>
-    <label>Фразы</label><textarea class="c-ph" rows="3">${esc((cmd.phrases || []).join('\n'))}</textarea>
-    <label>Действия (JSON)</label><textarea class="c-ac" rows="6">${esc(JSON.stringify(cmd.actions || [], null, 1))}</textarea>
-    <div class="row">
-      <button class="act run">Выполнить</button>
-      <button class="act danger del">Удалить</button>
+  const c = document.createElement('div'); c.className = 'card cmd-card';
+  c.dataset.search = [cmd.name, ...(cmd.phrases || []),
+    ...(cmd.actions || []).map(a => a.action)].join(' ').toLowerCase();
+  c.innerHTML = `<h3>
+      <input class="c-name" value="${esc(cmd.name)}">
+      <span class="chip ok" style="font-size:12px">запустить</span>
+    </h3>
+    <div class="phrases">Фразы: ${(cmd.phrases || []).map(p => `<span>${esc(p)}</span>`).join('')}</div>
+    <label>Фразы (по одной на строку)</label>
+    <textarea class="c-ph" rows="2" style="display:none">${esc((cmd.phrases || []).join('\n'))}</textarea>
+    <button class="act" style="font-size:12px;padding:4px 8px" data-toggle="ph">править фразы</button>
+    <label style="margin-top:10px">Действия (Swagger-запуск и редактор)</label>
+    <div class="c-actions"></div>
+    <div class="row" style="margin-top:10px">
+      <button class="act pri c-run">▶ Запустить</button>
+      <button class="act c-add-act">+ действие</button>
+      <button class="act danger c-del">Удалить команду</button>
     </div>`;
-  c.querySelector('.run').onclick = async () =>
-    log((await api('/api/commands/run', 'POST',
-        { name: c.querySelector('.c-name').value })).response);
-  c.querySelector('.del').onclick = () => c.remove();
+
+  const actionsHost = c.querySelector('.c-actions');
+  const actions = (cmd.actions || []).slice();
+  for (const a of actions) {
+    const b = document.createElement('div');
+    b.innerHTML = actionBlockHtml(a);
+    const block = b.firstElementChild;
+    block._action = JSON.parse(JSON.stringify(a));
+    renderActionParams(block);
+    block.querySelector('.a-del').onclick = () => block.remove();
+    block.querySelector('.a-name').onchange = () => {
+      block._action = readAction(block);
+      renderActionParams(block);
+    };
+    actionsHost.appendChild(block);
+  }
+
+  c.querySelector('.c-add-act').onclick = () => {
+    const b = document.createElement('div');
+    b.innerHTML = actionBlockHtml({ action: '', params: {} });
+    const block = b.firstElementBlock || b.firstElementChild;
+    block._action = { action: '', params: {} };
+    renderActionParams(block);
+    block.querySelector('.a-del').onclick = () => block.remove();
+    block.querySelector('.a-name').onchange = () => {
+      block._action = { action: block.querySelector('.a-name').value, params: {} };
+      renderActionParams(block);
+    };
+    actionsHost.appendChild(block);
+  };
+
+  c.querySelector('[data-toggle="ph"]').onclick = (e) => {
+    const ta = c.querySelector('.c-ph');
+    const ph = c.querySelector('.phrases');
+    const shown = ta.style.display === 'none';
+    ta.style.display = shown ? '' : 'none';
+    ph.style.display = shown ? 'none' : '';
+    e.target.textContent = shown ? 'скрыть' : 'править фразы';
+  };
+
+  c.querySelector('.c-run').onclick = async () => {
+    const params = {};
+    actionsHost.querySelectorAll('.action-block').forEach(block => {
+      const a = readAction(block);
+      for (const [k, v] of Object.entries(a.params)) {
+        // в «run» мы передаём объединённые параметры от всех действий:
+        // обычно параметры не пересекаются, а при конфликте — последний выигрывает.
+        params[k] = v;
+      }
+    });
+    const name = c.querySelector('.c-name').value.trim();
+    log(`▶ ${name}` + (Object.keys(params).length ? ` ${JSON.stringify(params)}` : ''));
+    log((await api('/api/commands/run', 'POST', { name, params })).response);
+  };
+
+  c.querySelector('.c-del').onclick = () => c.remove();
   return c;
 }
+
 async function loadCommands() {
   const data = await api('/api/commands');
   const box = $('#commands-list'); box.innerHTML = '';
   (data.commands || []).forEach(c => box.appendChild(cmdCard(c)));
+  applySearch();
 }
-$('#cmd-add').onclick = () =>
+$('#cmd-add').onclick = () => {
   $('#commands-list').appendChild(cmdCard({
     name: 'new_command', phrases: ['новая фраза'],
     actions: [{ action: 'say', params: { text: 'заглушка' } }] }));
+  applySearch();
+};
 $('#cmd-save').onclick = async () => {
   const cmds = [];
   for (const c of $('#commands-list').children) {
-    let actions;
-    try { actions = JSON.parse(c.querySelector('.c-ac').value); }
-    catch (e) { alert('Некорректный JSON действий в ' + c.querySelector('.c-name').value); return; }
-    cmds.push({ name: c.querySelector('.c-name').value.trim(),
-                phrases: c.querySelector('.c-ph').value.split('\n').map(s => s.trim()).filter(Boolean),
-                actions });
+    const actions = [];
+    c.querySelectorAll('.c-actions .action-block').forEach(block => {
+      const a = readAction(block);
+      if (a.action) actions.push(a);
+    });
+    cmds.push({
+      name: c.querySelector('.c-name').value.trim(),
+      phrases: c.querySelector('.c-ph').value.split('\n').map(s => s.trim()).filter(Boolean),
+      actions
+    });
   }
   log('Сохранено команд: ' + (await api('/api/commands', 'PUT', { commands: cmds })).count);
   loadCommands();
 };
+function applySearch() {
+  const q = ($('#cmd-search').value || '').toLowerCase().trim();
+  for (const c of $('#commands-list').children) {
+    c.style.display = (!q || c.dataset.search.includes(q)) ? '' : 'none';
+  }
+}
+$('#cmd-search').addEventListener('input', applySearch);
 
 /* ---------- пресеты ---------- */
 function presetRow(t, p) {
@@ -331,7 +531,10 @@ $('#dev-status').onclick = async () => {
 };
 
 /* ---------- старт ---------- */
-refreshState(); loadCommands(); loadPresets(); loadDevices();
+(async () => {
+  await refreshState();
+  loadCommands(); loadPresets(); loadDevices();
+})();
 setInterval(refreshState, 15000);
 </script>
 </body>

@@ -44,13 +44,13 @@ def main():
     engine.load(BASE / "commands.json")
 
     if args.source == "web":
-        try:
-            from assistant.web import AppContext, serve
-        except ImportError:
-            from assistant.web.web import AppContext, serve
+        import threading
+        from assistant.web import AppContext, serve
+        from assistant.web.web import MainThreadExecutor
 
         ctx = AppContext(cfg, engine, registry, lights,
                          player=player, rebuild_lights=None)
+        ctx.executor = MainThreadExecutor()
 
         def rebuild_lights():
             nonlocal lights
@@ -59,7 +59,14 @@ def main():
             ctx.lights = lights
 
         ctx.rebuild_lights = rebuild_lights
-        serve(ctx, port=args.port)
+
+        threading.Thread(target=serve, args=(ctx, args.port),
+                         daemon=True, name="web-server").start()
+        print("Главный поток: исполнитель действий. Ctrl+C — выход.")
+        try:
+            ctx.executor.run_loop()
+        except KeyboardInterrupt:
+            pass
     else:
         (run_gui if args.source == "gui" else run_cli)(engine, cfg.get("buttons", []))
 

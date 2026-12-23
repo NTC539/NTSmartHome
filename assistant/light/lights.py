@@ -321,7 +321,7 @@ def register_light_actions(registry, manager: LightManager):
     def _b(v, default=None):
         if v is None:
             return default
-        return str(v).strip().lower() in ("1", "true", "да", "on")
+        return str(v).strip().lower() in ("1", "true", "да", "on", "yes")
 
     def _i(v):
         try:
@@ -329,18 +329,28 @@ def register_light_actions(registry, manager: LightManager):
         except (TypeError, ValueError):
             return None
 
-    registry.register("lights.set",
-                      lambda target="все", color=None, brightness=None,
-                             on=None, effect=None:
-                      manager.set(target, on=_b(on), color=color,
-                                  brightness=_i(brightness), effect=effect,
-                                  effect_given=effect is not None))
-    registry.register("lights.on",
-                      lambda target="все": manager.set(target, on=True))
-    registry.register("lights.off",
-                      lambda target="все": manager.set(target, on=False))
-    registry.register("lights.preset",
-                      lambda name="": manager.preset(name))
+    def set(target="все", color=None, brightness=None, on=None, effect=None):
+        return manager.set(target, on=_b(on), color=color,
+                           brightness=_i(brightness), effect=effect,
+                           effect_given=effect is not None)
+
+    def on(target="все"):
+        return manager.set(target, on=True)
+
+    def off(target="все"):
+        return manager.set(target, on=False)
+
+    registry.register("lights.set", set, schema={
+        "target": {"type": "str", "default": "все"},
+        "color":  {"type": "str"},
+        "brightness": {"type": "int"},
+        "on":     {"type": "bool"},
+        "effect": {"type": "str"},
+    })
+    registry.register("lights.on",  on,  schema={"target": {"type": "str", "default": "все"}})
+    registry.register("lights.off", off, schema={"target": {"type": "str", "default": "все"}})
+    registry.register("lights.preset", manager.preset,
+                      schema={"name": {"type": "str", "default": ""}})
     registry.register("lights.presets_list", manager.presets_list)
     registry.register("lights.devices_list", manager.devices_list)
     registry.register("lights.discover", manager.discover)

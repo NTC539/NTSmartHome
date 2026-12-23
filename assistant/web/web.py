@@ -1,11 +1,61 @@
-﻿import json
+﻿import contextlib
+import io
+import json
 import pathlib
+import queue
 import threading
+import traceback
 
 from flask import Flask, jsonify, request
 
 HERE = pathlib.Path(__file__).resolve().parent   # .../assistant/web
 ROOT = HERE.parent.parent                        # .../NTSmartHome
+
+
+class MainThreadExecutor:
+    """Очередь заданий: веб-поток кладёт, главный поток исполняет.
+    Даёт действиям те же условия, что и в CLI."""
+
+    def __init__(self):
+        self.q = queue.Queue()
+
+    def submit(self, fn):
+        ev = threading.Event()
+        box = {}
+        self.q.put((fn, box, ev))
+        ev.wait()
+        return box.get("result")
+
+    def run_loop(self):
+        while True:
+            fn, box, ev = self.q.get()
+            try:
+                box["result"] = fn()
+            except Exception as e:
+                box["result"] = (None, f"Внутренняя ошибка исполнителя: {e!r}")
+            finally:
+                ev.set()
+
+
+def _exec(ctx, fn):
+    """Исполнить действие в главном потоке, поймав stdout и исключения."""
+    def wrapped():
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buf):
+                res = fn()
+            return res, buf.getvalue()
+        except Exception:
+            return None, buf.getvalue() + traceback.format_exc(limit=4)
+
+    if ctx.executor is not None:
+        res, out = ctx.executor.submit(wrapped)
+    else:
+        res, out = wrapped()
+    text = res if isinstance(res, str) else ("" if res is None else str(res))
+    if out.strip():
+        text = (text + "\n" if text else "") + out.rstrip()
+    return text or "Готово"
 
 
 class AppContext:
@@ -17,6 +67,7 @@ class AppContext:
         self.lights = lights
         self.player = player
         self.rebuild_lights = rebuild_lights or (lambda: None)
+        self.executor = None
         self.lock = threading.Lock()
 
     @property
@@ -68,19 +119,30 @@ def create_app(ctx: AppContext):
             "playlists": playlists,
         })
 
+    @app.get("/api/actions")
+    def list_actions():
+        return jsonify(ctx.registry.schemas())
+
     @app.post("/api/command")
     def run_command():
         text = (request.json or {}).get("text", "")
-        with ctx.lock:
-            resp = ctx.engine.handle(text)
-        return jsonify({"response": resp})
+        return jsonify({"response": _exec(ctx, lambda: ctx.engine.handle(text))})
 
     @app.post("/api/commands/run")
     def run_named():
-        name = (request.json or {}).get("name", "")
-        with ctx.lock:
-            resp = ctx.engine.run_by_name(name)
-        return jsonify({"response": resp})
+        data = request.json or {}
+        name = data.get("name", "")
+        params = data.get("params") or {}
+
+        def go():
+            if params:
+                for cmd_name, _rx, actions in ctx.engine._commands:
+                    if cmd_name == name:
+                        return ctx.engine._run(cmd_name, actions, params)
+                return f"Команда '{name}' не найдена"
+            return ctx.engine.run_by_name(name)
+
+        return jsonify({"response": _exec(ctx, go)})
 
     @app.get("/api/commands")
     def get_commands():
@@ -109,9 +171,7 @@ def create_app(ctx: AppContext):
     @app.post("/api/presets/apply")
     def apply_preset():
         name = (request.json or {}).get("name", "")
-        with ctx.lock:
-            resp = ctx.lights.preset(name)
-        return jsonify({"response": resp})
+        return jsonify({"response": _exec(ctx, lambda: ctx.lights.preset(name))})
 
     @app.get("/api/lights")
     def get_lights():
@@ -130,26 +190,20 @@ def create_app(ctx: AppContext):
 
     @app.post("/api/lights/discover")
     def discover():
-        with ctx.lock:
-            out = ctx.lights.discover()
-        return jsonify({"response": out})
+        return jsonify({"response": _exec(ctx, ctx.lights.discover)})
 
     @app.post("/api/lights/test")
     def test_light():
         b = request.json or {}
-        with ctx.lock:
-            out = ctx.lights.set(
-                b.get("target", "все"),
-                on=b.get("on"), color=b.get("color"),
-                brightness=b.get("brightness"), effect=b.get("effect"),
-                effect_given=b.get("effect") is not None)
-        return jsonify({"response": out})
+        return jsonify({"response": _exec(ctx, lambda: ctx.lights.set(
+            b.get("target", "все"),
+            on=b.get("on"), color=b.get("color"),
+            brightness=b.get("brightness"), effect=b.get("effect"),
+            effect_given=b.get("effect") is not None))})
 
     @app.post("/api/lights/status")
     def lights_status():
-        with ctx.lock:
-            out = ctx.lights.status()
-        return jsonify({"response": out})
+        return jsonify({"response": _exec(ctx, ctx.lights.status)})
 
     return app
 
