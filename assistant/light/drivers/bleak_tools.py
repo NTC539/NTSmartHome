@@ -54,15 +54,26 @@ def write_payloads(addresses, payloads, timeout=15):
             char = None
             for s in c.services:
                 for ch in s.characteristics:
-                    if {"write", "write-without-response"} & set(ch.properties):
+                    if "write" in ch.properties:
                         char = ch
                         break
                 if char:
                     break
+            if char is None:
+                for s in c.services:
+                    for ch in s.characteristics:
+                        if "write-without-response" in ch.properties:
+                            char = ch
+                            break
+                    if char:
+                        break
             if not char:
                 return False
             for p in payloads:
-                await c.write_gatt_char(char.uuid, p, response=False)
+                try:
+                    await c.write_gatt_char(char.uuid, p, response=False)
+                except Exception:
+                    await c.write_gatt_char(char.uuid, p, response=True)
             return True
 
     ok = 0

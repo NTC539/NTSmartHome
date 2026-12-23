@@ -1,48 +1,144 @@
-﻿{
+{
   "chrome_path": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
-  "chrome_profile": "C:\\Users\\iRu\\NTSmartHome\\chrome-profile",
+  "chrome_profile": "C:\\Users\\gamin\\NTSmartHome\\chrome-profile",
   "debug_port": 9222,
   "vk_url": "https://vk.com/music",
   "watcher": true,
   "mute_ads": false,
   "playlists": {
-    "для работы":  "https://vk.com/music/playlist/-123456_789",
+    "для работы": "https://vk.com/music/playlist/-123456_789",
     "магнум опус": "https://vk.com/music/playlist/583085699_36"
   },
-  "buttons": ["пауза", "продолжи", "дальше", "назад", "громче", "тише",
-              "что играет", "включи библиотеку", "перемешай все",
-              "включи шафл", "выключи шафл",
-              "повтор очереди", "повтор трека", "выключи повтор"],
-
+  "buttons": [
+    "пауза",
+    "продолжи",
+    "дальше",
+    "назад",
+    "громче",
+    "тише",
+    "что играет",
+    "включи библиотеку",
+    "перемешай все",
+    "включи шафл",
+    "выключи шафл",
+    "повтор очереди",
+    "повтор трека",
+    "выключи повтор"
+  ],
   "lights": {
-    "backends": {
-      "openrgb":    { "enabled": true, "host": "localhost", "port": 6742, "devices": [] },
-      "ble_duoco":  { "enabled": true, "name_contains": "ELK-BLEDOM" },
-      "ble_istrip": { "enabled": true, "name_contains": "SSL-" }
-    },
     "devices": {
-      "лента":         { "backend": "ble_duoco" },
-      "торшер левый":  { "backend": "ble_istrip", "address": "" },
-      "торшер правый": { "backend": "ble_istrip", "address": "" },
-      "клавиатура":    { "backend": "openrgb", "filter": ["ak820"] },
-      "кулеры":        { "backend": "openrgb", "filter": ["fan", "cooler"] },
-      "материнская":   { "backend": "openrgb", "filter": ["motherboard", "asus"] }
+      "клавиатура": {
+        "backend": "openrgb",
+        "filter": [
+          "ak820"
+        ],
+        "address": ""
+      },
+      "кулеры": {
+        "backend": "openrgb",
+        "filter": [
+          "fan",
+          "cooler"
+        ],
+        "address": ""
+      },
+      "лента": {
+        "backend": "ble_duoco",
+        "filter": [],
+        "address": "BE:27:FB:00:6B:37"
+      },
+      "материнская": {
+        "backend": "openrgb",
+        "filter": [
+          "motherboard",
+          "asus"
+        ],
+        "address": ""
+      },
+      "торшер левый": {
+        "backend": "ble_istrip",
+        "filter": [],
+        "address": ""
+      },
+      "торшер правый": {
+        "backend": "ble_istrip",
+        "filter": [],
+        "address": ""
+      }
     },
     "groups": {
-      "торшеры": ["торшер левый", "торшер правый"],
-      "железо":  ["клавиатура", "кулеры", "материнская"],
-      "все":     "*"
-    },
-    "aliases": {
-      "всю подсветку": "все", "весь свет": "все", "всё": "все",
-      "ленту": "лента", "торшер слева": "торшер левый",
-      "торшер справа": "торшер правый", "клаву": "клавиатура"
+      "все": "*",
+      "железо": [
+        "клавиатура",
+        "кулеры",
+        "материнская"
+      ],
+      "торшеры": [
+        "торшер левый",
+        "торшер правый"
+      ]
     },
     "colors": {
-      "красный": [255, 0, 0],   "зелёный": [0, 255, 0],
-      "синий": [0, 60, 255],    "белый": [255, 255, 255],
-      "тёплый": [255, 180, 90], "фиолетовый": [160, 32, 240],
-      "бирюзовый": [0, 200, 190]
+      "белый": [
+        255,
+        255,
+        255
+      ],
+      "бирюзовый": [
+        0,
+        200,
+        190
+      ],
+      "зелёный": [
+        0,
+        255,
+        0
+      ],
+      "красный": [
+        255,
+        0,
+        0
+      ],
+      "синий": [
+        0,
+        60,
+        255
+      ],
+      "тёплый": [
+        255,
+        180,
+        90
+      ],
+      "фиолетовый": [
+        160,
+        32,
+        240
+      ]
+    },
+    "aliases": {
+      "весь свет": "все",
+      "всю подсветку": "все",
+      "всё": "все",
+      "клаву": "клавиатура",
+      "ленту": "лента",
+      "торшер слева": "торшер левый",
+      "торшер справа": "торшер правый"
+    },
+    "backends": {
+      "ble_duoco": {
+        "enabled": true,
+        "name_contains": "ELK-BLEDOM"
+      },
+      "ble_istrip": {
+        "enabled": true,
+        "name_contains": "SSL-"
+      },
+      "openrgb": {
+        "devices": [],
+        "enabled": true,
+        "host": "localhost",
+        "port": 6742
+      }
     }
   }
 }
