@@ -27,12 +27,12 @@ def ensure_chrome(cfg: dict) -> None:
         "--autoplay-policy=no-user-gesture-required",
         "--no-first-run",
         "--start-minimized",
-        "--start-minimized",  # запуск свёрнутым
-        "--no-focus-on-launch",  # не забирать фокус при старте/навигации
-        "--no-focus-window",  # скрытый флаг против активации окна
-        "--no-focus-on-init",  # не фокусироваться при инициализации
-        "--window-position=-32000,-32000",  # окно за пределами экрана (16-битные координаты)
-        "--disable-features=AutomaticTabFocus",  # отключить автопереключение вкладок
+        #"--start-minimized",  # запуск свёрнутым
+        #"--no-focus-on-launch",  # не забирать фокус при старте/навигации
+        #"--no-focus-window",  # скрытый флаг против активации окна
+        #"--no-focus-on-init",  # не фокусироваться при инициализации
+        #"--window-position=-32000,-32000",  # окно за пределами экрана (16-битные координаты)
+        #"--disable-features=AutomaticTabFocus",  # отключить автопереключение вкладок
         start_url,
     ])
 

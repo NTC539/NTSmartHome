@@ -5,6 +5,7 @@ from playwright.sync_api import sync_playwright
 from .constants import DEFAULT_PLAY_SELECTORS, DEFAULT_TITLE_SELECTORS
 from .utils import port_open, dismiss_dialogs, now_playing
 from .chrome import ensure_chrome
+from .parser import normalize, match_score  # парсерная нормализация
 
 
 class HybridPlayer:
@@ -327,6 +328,525 @@ class HybridPlayer:
             return f"Тише на {delta}%"
         return "Не удалось уменьшить громкость"
 
+    # ---------- очередь воспроизведения ----------
+
+    def _queue_is_open(self, page):
+        """True/False/None — состояние очереди (aria-expanded на кнопке плеера)."""
+        try:
+            btn = page.locator('[role="button"][aria-label="Аудиоплеер"]').first
+            if not btn.count():
+                return None
+            val = btn.get_attribute("aria-expanded")
+            if val is None:
+                return False  # атрибут отсутствует = очередь закрыта
+            return val.strip().lower() == "true"
+        except Exception:
+            return None
+
+    def _queue_toggle_button(self, page):
+        try:
+            locs = page.locator('[role="button"][aria-label="Аудиоплеер"]')
+            n = locs.count()
+            for i in range(n):
+                el = locs.nth(i)
+                try:
+                    if el.is_visible():
+                        return el
+                except Exception:
+                    continue
+            if n > 0:
+                return locs.first
+            return None
+        except Exception as e:
+            print(f"[debug] toggle_btn err: {e}")
+            return None
+
+    def queue_toggle(self):
+        """Toggle очереди: открыть/закрыть."""
+        page = self._get_page()
+        if not page:
+            return "Нет соединения с Chrome"
+        btn = self._queue_toggle_button(page)
+        if btn is None or not btn.count():
+            return "Кнопка плеера не найдена"
+        try:
+            btn.evaluate("b => b.click()")  # JS-клик — обходит оверлеи
+        except Exception as e:
+            return f"Ошибка клика по плееру: {e}"
+        page.wait_for_timeout(400)
+        state = self._queue_is_open(page)
+        if state is None:
+            return "Не удалось определить состояние очереди"
+        return "Очередь открыта" if state else "Очередь закрыта"
+
+    def queue_open(self):
+        page = self._get_page()
+        if not page:
+            return "Нет соединения с Chrome"
+        if self._queue_ensure_ready(page):
+            return "Очередь открыта"
+        return "Не удалось открыть очередь"
+
+    def queue_close(self):
+        page = self._get_page()
+        if not page:
+            return "Нет соединения с Chrome"
+        state = self._queue_is_open(page)
+        if state is False:
+            return "Очередь уже закрыта"
+        btn = self._queue_toggle_button(page)
+        if btn is None or not btn.count():
+            return "Кнопка плеера не найдена"
+        btn.evaluate("b => b.click()")
+        page.wait_for_timeout(500)
+        if self._queue_is_open(page) is False:
+            return "Очередь закрыта"
+        return "Не удалось закрыть очередь"
+
+    def _queue_popup(self, page):
+        """Попап очереди — [role='dialog'] с [data-audio-id] внутри."""
+        for sel in (
+                '[role="dialog"]:has([data-audio-id])',
+                '[class*="popout" i]:has([data-audio-id])',
+        ):
+            try:
+                loc = page.locator(sel).first
+                if loc.count() and loc.is_visible():
+                    return loc
+            except Exception:
+                pass
+        return None
+
+    def _queue_collect_visible(self, page):
+        """Треки очереди в текущем вьюпорте (внутри попапа)."""
+        popup = self._queue_popup(page)
+        if popup is None:
+            return []
+        try:
+            return popup.evaluate(r"""(root) => {
+                const tracks = Array.from(root.querySelectorAll('[data-audio-id]'));
+                return tracks.map(el => {
+                    const link = el.querySelector('a[href*="/audio-"]');
+                    const title = link ? (link.textContent || '').trim() : '';
+                    const artistLink = el.querySelector(
+                        'a[href*="/artist/"], a[href*="performer"]'
+                    );
+                    const artist = artistLink
+                        ? (artistLink.textContent || '').trim() : '';
+                    const playBtn = el.querySelector(
+                        '[aria-label="Начать прослушивание"]'
+                    );
+                    const pauseBtn = el.querySelector(
+                        '[aria-label="Поставить на паузу"]'
+                    );
+                    return {
+                        audioId: el.getAttribute('data-audio-id') || '',
+                        title, artist,
+                        isCurrent: !!pauseBtn,
+                        hasPlay: !!playBtn
+                    };
+                });
+            }""") or []
+        except Exception as e:
+            print(f"[debug] collect err: {e}")
+            return []
+
+    def _queue_scroll_down(self, page):
+        popup = self._queue_popup(page)
+        if popup is None:
+            return False
+        try:
+            res = popup.evaluate(r"""(root) => {
+                const tracks = Array.from(root.querySelectorAll('[data-audio-id]'));
+                if (!tracks.length) return false;
+                const last = tracks[tracks.length - 1];
+                const before = last.getBoundingClientRect().top;
+                last.scrollIntoView({block: 'end', behavior: 'instant'});
+                const after = last.getBoundingClientRect().top;
+                return Math.abs(after - before) > 5;
+            }""")
+            return bool(res)
+        except Exception as e:
+            print(f"[debug] scroll err: {e}")
+            return False
+
+    def _queue_scroll_to_top(self, page):
+        popup = self._queue_popup(page)
+        if popup is None:
+            return
+        try:
+            popup.evaluate(r"""(root) => {
+                const tracks = Array.from(root.querySelectorAll('[data-audio-id]'));
+                if (tracks.length) {
+                    tracks[0].scrollIntoView({block: 'start', behavior: 'instant'});
+                }
+            }""")
+        except Exception as e:
+            print(f"[debug] scroll_top err: {e}")
+
+    def _queue_ensure_ready(self, page, timeout_s=12):
+        if self._queue_popup(page) is not None:
+            print("[debug] ensure_ready: popup ready")
+            return True
+
+        page.wait_for_timeout(400)
+        if self._queue_popup(page) is not None:
+            print("[debug] ensure_ready: popup ready after 400ms")
+            return True
+
+        state = self._queue_is_open(page)
+        print(f"[debug] ensure_ready: state={state}, no popup")
+
+        if state is True:
+            print("[debug] ensure_ready: closed but no popup, reopening")
+            self._queue_toggle_click(page)
+            page.wait_for_timeout(600)
+
+        print("[debug] ensure_ready: clicking toggle")
+        self._queue_toggle_click(page)
+
+        start = time.time()
+        while time.time() - start < timeout_s:
+            page.wait_for_timeout(500)
+            if self._queue_popup(page) is not None:
+                elapsed = int((time.time() - start) * 1000)
+                print(f"[debug] ensure_ready: popup after {elapsed}ms")
+                return True
+
+        print(f"[debug] ensure_ready: timeout {timeout_s}s, no popup")
+        return False
+
+    def _queue_toggle_click(self, page):
+        """Клик по кнопке плеера через dispatchEvent — обходит overlay и pointerdown."""
+        btn = self._queue_toggle_button(page)
+        if btn is None or not btn.count():
+            print("[debug] toggle_click: button not found")
+            return False
+
+        try:
+            # 1. Hover — некоторые попапы VK открываются на hover
+            try:
+                btn.hover(timeout=500)
+                page.wait_for_timeout(200)
+            except Exception:
+                pass
+
+            # 2. dispatchEvent — VK UI слушает pointer events
+            btn.evaluate(r"""b => {
+                const opts = {bubbles: true, cancelable: true, view: window, button: 0};
+                b.dispatchEvent(new PointerEvent('pointerdown', opts));
+                b.dispatchEvent(new MouseEvent('mousedown', opts));
+                b.dispatchEvent(new PointerEvent('pointerup', opts));
+                b.dispatchEvent(new MouseEvent('mouseup', opts));
+                b.dispatchEvent(new MouseEvent('click', opts));
+            }""")
+            page.wait_for_timeout(400)
+
+            new_state = self._queue_is_open(page)
+            print(f"[debug] toggle_click: dispatchEvent → state={new_state}")
+            return True
+        except Exception as e:
+            print(f"[debug] toggle_click err: {e}")
+            return False
+
+    def _queue_tracks(self, page):
+        try:
+            page.wait_for_selector('[role="dialog"] [data-audio-id]', timeout=2000)
+        except Exception:
+            pass
+
+        self._queue_scroll_to_top(page)
+        page.wait_for_timeout(400)
+
+        seen = []
+        seen_ids = set()
+        stall = 0
+        for _ in range(80):
+            batch = self._queue_collect_visible(page)
+            new_count = 0
+            for t in batch:
+                aid = t.get('audioId')
+                if aid and aid not in seen_ids:
+                    seen_ids.add(aid)
+                    seen.append(t)
+                    new_count += 1
+            if new_count > 0:
+                stall = 0
+            else:
+                stall += 1
+            if not self._queue_scroll_down(page):
+                break
+            page.wait_for_timeout(700)
+            if stall >= 2:
+                break
+
+        tracks = [
+            {"index": i, "title": t["title"], "artist": t["artist"],
+             "audioId": t.get("audioId", "")}
+            for i, t in enumerate(seen)
+        ]
+        print(f"[debug] queue_tracks: found {len(tracks)} tracks")
+        return tracks
+
+    def _find_best_track(self, tracks, query):
+        """Возвращает лучший трек по всему списку (не первого попавшегося)."""
+        try:
+            from assistant.matcher import match_score
+        except ImportError:
+            n = query.strip().lower()
+            for t in tracks:
+                if n in t['title'].lower() or n in t['artist'].lower():
+                    return t
+            return None
+
+        best = None
+        best_score = 0.0
+        for t in tracks:
+            for cand in (t['title'], t['artist'],
+                         f"{t['title']} {t['artist']}".strip()):
+                if not cand:
+                    continue
+                s = match_score(query, cand)
+                if s > best_score:
+                    best_score = s
+                    best = t
+        title = best['title'] if best else None
+        print(f"[debug] queue match '{query}': best={title!r} score={best_score:.2f}")
+        if best_score >= 0.55:
+            return best
+        return None
+
+    def _current_track(self, page):
+        """Текущий трек из navigator.mediaSession (быстрее чем SMTC)."""
+        try:
+            return page.evaluate(r"""() => {
+                const m = navigator.mediaSession && navigator.mediaSession.metadata;
+                if (!m) return null;
+                const t = (m.title || '').trim();
+                const a = (m.artist || '').trim();
+                if (!t && !a) return null;
+                return {title: t, artist: a};
+            }""")
+        except Exception:
+            return None
+
+    def _extract_track_number(self, text):
+        """'3', 'третий', '3 трек', 'третий трек' → int. Иначе None."""
+        s = str(text).strip()
+        if s.isdigit():
+            return int(s)
+        try:
+
+            norm = normalize(s)  # 'третий трек' → '3 трек'
+            m = re.match(r"^(\d+)(?:\s|$)", norm)
+            if m:
+                return int(m.group(1))
+        except Exception as e:
+            print(f"[debug] extract number err: {e}")
+        return None
+
+    def _queue_click_play(self, page, audio_id):
+        popup = self._queue_popup(page)
+        if popup is None:
+            return False
+        try:
+            row = popup.locator(f'[data-audio-id="{audio_id}"]').first
+            if not row.count():
+                print(f"[debug] queue_click_play: no row {audio_id}")
+                return False
+            play_btn = row.locator('[aria-label="Начать прослушивание"]').first
+            if not play_btn.count():
+                if row.locator('[aria-label="Поставить на паузу"]').count():
+                    print("[debug] queue_click_play: already playing")
+                    return True
+                print(f"[debug] queue_click_play: no play btn for {audio_id}")
+                return False
+            play_btn.scroll_into_view_if_needed()
+            page.wait_for_timeout(200)
+            box = play_btn.bounding_box()
+            if not box or box["width"] == 0:
+                print("[debug] queue_click_play: play btn not visible")
+                return False
+            page.mouse.click(box["x"] + box["width"] / 2,
+                             box["y"] + box["height"] / 2)
+            print(f"[debug] queue_click_play: mouse click at "
+                  f"({box['x']:.0f}, {box['y']:.0f})")
+            return True
+        except Exception as e:
+            print(f"[debug] queue_click_play err: {e}")
+            return False
+
+    def _queue_play_by_index(self, page, audio_id, expected_title=None):
+        before_ms = self._current_track(page)
+        before_np = now_playing() or ""
+        before_playing, _ = self._is_playing(page)
+        print(f"[debug] queue_play_by_index({audio_id}): "
+              f"before_ms={before_ms} before_np={before_np!r}")
+
+        if not self._queue_click_play(page, audio_id):
+            return False
+
+        # Поллим до 8с — VK медленно грузит
+        deadline = time.time() + 8
+        while time.time() < deadline:
+            page.wait_for_timeout(500)
+
+            ms = self._current_track(page)
+            if ms and ms != before_ms:
+                print(f"[debug] after click: ms={ms}")
+                return True
+
+            np = now_playing() or ""
+            if np and np != before_np:
+                print(f"[debug] after click: np={np!r}")
+                return True
+
+            # Если ожидаемое название уже есть в MS — тоже успех
+            if expected_title and ms:
+                hay = f"{ms.get('title', '')} {ms.get('artist', '')}".lower()
+                if expected_title.lower() in hay:
+                    print(f"[debug] after click: ms matches expected")
+                    return True
+
+        after_ms = self._current_track(page)
+        after_playing, _ = self._is_playing(page)
+        print(f"[debug] timeout 8s: ms={after_ms}, playing={after_playing}")
+        if after_playing and not before_playing:
+            return True
+        return False
+
+    def queue_play(self, name_or_index):
+        page = self._get_page()
+        if not page:
+            return "Нет соединения с Chrome"
+        if not self._queue_ensure_ready(page):
+            return "Очередь не загрузилась"
+
+        tracks = self._queue_tracks(page)
+        if not tracks:
+            return "Очередь пуста"
+
+        n = self._extract_track_number(name_or_index)
+        if n is not None:
+            if n < 1 or n > len(tracks):
+                return f"Трек №{n} не найден (в очереди {len(tracks)})"
+            target = tracks[n - 1]
+        else:
+            target = self._find_best_track(tracks, name_or_index)
+            if not target:
+                return f"Трек '{name_or_index}' не найден в очереди"
+
+        title = target['title'] or f"№{target['index'] + 1}"
+        audio_id = target.get('audioId')
+        if not audio_id:
+            return f"Не удалось получить audio_id для '{title}'"
+
+        # Прокрутить к треку и кликнуть
+        self._queue_scroll_to_top(page)
+        page.wait_for_timeout(300)
+
+        for _ in range(80):
+            batch = self._queue_collect_visible(page)
+            found = next(
+                (t for t in batch if t.get('audioId') == audio_id), None
+            )
+            if found:
+                print(f"[debug] queue_play: click '{title}' (id={audio_id})")
+                if self._queue_play_by_index(page, audio_id, expected_title=title):
+                    return f"Играю из очереди: {title}"
+                return f"Кликнул, но трек не сменился ({title})"
+            if not self._queue_scroll_down(page):
+                break
+            page.wait_for_timeout(600)
+
+        return f"Не удалось найти '{title}' во вьюпорте"
+
+    def queue_remove(self, name_or_index):
+        page = self._get_page()
+        if not page:
+            return "Нет соединения с Chrome"
+        if not self._queue_ensure_ready(page):
+            return "Очередь не загрузилась"
+
+        tracks = self._queue_tracks(page)
+        if not tracks:
+            return "Очередь пуста"
+
+        n = self._extract_track_number(name_or_index)
+        if n is not None:
+            if n < 1 or n > len(tracks):
+                return f"Трек №{n} не найден (в очереди {len(tracks)})"
+            target = tracks[n - 1]
+        else:
+            target = self._find_best_track(tracks, name_or_index)
+            if not target:
+                return f"Трек '{name_or_index}' не найден в очереди"
+
+        title = target['title'] or f"№{target['index'] + 1}"
+        audio_id = target.get('audioId')
+        if not audio_id:
+            return f"Не удалось получить audio_id"
+
+        self._queue_scroll_to_top(page)
+        page.wait_for_timeout(300)
+
+        for _ in range(80):
+            batch = self._queue_collect_visible(page)
+            if any(t.get('audioId') == audio_id for t in batch):
+                if self._queue_remove_by_id(page, audio_id):
+                    return f"Удалён из очереди: {title}"
+                return f"Не удалось удалить '{title}'"
+            if not self._queue_scroll_down(page):
+                break
+            page.wait_for_timeout(600)
+
+        return f"Не удалось найти '{title}' для удаления"
+
+    def _queue_remove_by_id(self, page, audio_id):
+        popup = self._queue_popup(page)
+        if popup is None:
+            return False
+        try:
+            row = popup.locator(f'[data-audio-id="{audio_id}"]').first
+            if not row.count():
+                return False
+            row.scroll_into_view_if_needed()
+            page.wait_for_timeout(200)
+            row.hover()
+            page.wait_for_timeout(350)
+            del_btn = row.locator('button:has-text("Удалить из очереди")').first
+            if not del_btn.count():
+                row.hover()
+                page.wait_for_timeout(500)
+                del_btn = row.locator('button:has-text("Удалить из очереди")').first
+            if not del_btn.count():
+                print(f"[debug] queue_remove: no delete btn for {audio_id}")
+                return False
+            del_btn.evaluate("b => b.click()")
+            page.wait_for_timeout(300)
+            return True
+        except Exception as e:
+            print(f"[debug] queue_remove err: {e}")
+            return False
+
+    def queue_list(self):
+        """Список треков в очереди (для команды 'что в очереди')."""
+        page = self._get_page()
+        if not page:
+            return "Нет соединения с Chrome"
+        if self._queue_is_open(page) is not True:
+            self.queue_open()
+            page.wait_for_timeout(300)
+        tracks = self._queue_tracks(page)
+        if not tracks:
+            return "Очередь пуста"
+        lines = []
+        for t in tracks[:15]:
+            name = f"{t['title']} — {t['artist']}".strip(" —") or "?"
+            lines.append(f"{t['index'] + 1}. {name}")
+        tail = f"\n… и ещё {len(tracks) - 15}" if len(tracks) > 15 else ""
+        return "Очередь:\n" + "\n".join(lines) + tail
+
     def mute(self) -> str:
         page = self._get_page()
         if page:
@@ -434,20 +954,17 @@ class HybridPlayer:
         return "Не нашёл кнопку 'Перемешать все'"
 
     def play_playlist(self, url, name):
-        """Открывает плейлист в новой вкладке, не прерывая текущую музыку."""
-        # Убеждаемся, что есть подключение к браузеру
         old_page = self._get_page(create=True)
         if not old_page:
             return "Нет соединения с Chrome"
 
-        # Если открытой VK-вкладки нет — работаем как раньше, без фоновой подготовки
-        has_old = self._browser is not None and self._page is not None and not self._page.is_closed()
+        has_old = (self._browser is not None and self._page is not None
+                   and not self._page.is_closed())
 
         ctx = self._browser.contexts[0]
         print(f"[debug] Создаю новую вкладку для {url}")
         new_page = ctx.new_page()
 
-        # Возвращаем фокус на старую — музыка должна продолжать играть
         if has_old:
             try:
                 old_page.bring_to_front()
@@ -462,39 +979,29 @@ class HybridPlayer:
 
         if "login" in new_page.url or new_page.locator('input[type="password"]').count():
             new_page.close()
-            return ("В этом профиле Chrome нет входа в VK — "
-                    "залогиньтесь один раз в его окне")
+            return "Нет входа в VK"
 
-        print("[debug] Жду гидратацию новой вкладки")
         self._wait_hydrated(new_page)
         dismiss_dialogs(new_page)
 
-        # Ищем и кликаем CTA «Слушать» через JS (не требует фокуса)
         clicked = new_page.evaluate(r"""() => {
             const buttons = Array.from(document.querySelectorAll('button'));
             for (const b of buttons) {
                 const cls = b.className || '';
                 const text = (b.textContent || '').trim();
-                // Пропускаем toggle верхнего плеера
                 if (cls.includes('vkit-5RxndQ')) continue;
                 if (cls.includes('vkit-UiSpgz') && text === 'Слушать') continue;
-                // CTA «Слушать» в vkuiButton с иконкой play_*
                 if (text === 'Слушать' && cls.includes('vkuiButton__host')) {
                     const icon = b.querySelector('svg');
                     const iconCls = icon ? (icon.getAttribute('class') || '') : '';
-                    if (iconCls.includes('play')) {
-                        b.click();
-                        return 'cta';
-                    }
+                    if (iconCls.includes('play')) { b.click(); return 'cta'; }
                 }
             }
-            // Fallback: CTA «Воспроизвести»
             for (const b of buttons) {
                 const text = (b.textContent || '').trim();
                 const cls = b.className || '';
                 if (text === 'Воспроизвести' && cls.includes('vkuiButton__host')) {
-                    b.click();
-                    return 'cta_vospr';
+                    b.click(); return 'cta_vospr';
                 }
             }
             return 'not_found';
@@ -504,28 +1011,47 @@ class HybridPlayer:
             new_page.close()
             return f"Не нашёл кнопку 'Слушать' для {name}"
 
-        print(f"[debug] Клик по CTA ({clicked}), жду переключение")
+        print(f"[debug] Клик по CTA ({clicked}), жду старт")
 
-        # Даём VK время остановить старую вкладку через синхронизацию
-        new_page.wait_for_timeout(800)
+        # ВАЖНО: убедиться, что new_page реально заиграл
+        playing = False
+        for i in range(12):  # до 6с
+            new_page.wait_for_timeout(500)
+            if self._is_playing(new_page)[0]:
+                playing = True
+                print(f"[debug] new_page заиграл через {(i + 1) * 500}ms")
+                break
 
-        # Если старая всё ещё играет — останавливаем явно
+        if not playing:
+            print("[debug] new_page НЕ заиграл — закрываю, старая вкладка остаётся")
+            try:
+                new_page.close()
+            except Exception:
+                pass
+            return f"Не заиграло: {name}"
+
+        # Old page: mute (без broadcast), потом закрыть
         if has_old and not old_page.is_closed():
             try:
-                old_playing, _ = self._is_playing(old_page)
-                if old_playing:
-                    print("[debug] Старая вкладка всё ещё играет — останавливаю явно")
-                    old_page.evaluate(r"""() => {
-                        document.querySelectorAll('audio').forEach(a => a.pause());
-                    }""")
+                old_page.evaluate(r"""() => {
+                    document.querySelectorAll('audio').forEach(a => a.muted = true);
+                }""")
+                print("[debug] old_page приглушён (без pause-broadcast)")
             except Exception:
                 pass
             try:
                 old_page.close()
+                print("[debug] old_page закрыт")
             except Exception:
                 pass
 
-        # Обновляем ссылку на активную страницу
+        # Вернуть фокус на new_page — иначе VK может рендерить плеер лениво
+        try:
+            new_page.bring_to_front()
+            print("[debug] new_page на переднем плане")
+        except Exception:
+            pass
+
         self._page = new_page
         return f"Включаю: {name}"
 

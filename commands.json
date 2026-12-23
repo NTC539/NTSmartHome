@@ -93,6 +93,36 @@
       "name": "repeat_track",
       "phrases": ["повтор трека", "повторять трек", "повтори этот трек", "повтор один трек"],
       "actions": [{ "action": "music.repeat_track" }]
+    },
+    {
+      "name": "queue_toggle",
+      "phrases": ["очередь", "покажи очередь", "открой очередь"],
+      "actions": [{ "action": "music.queue_toggle" }]
+    },
+    {
+      "name": "queue_open",
+      "phrases": ["открой очередь воспроизведения", "покажи очередь воспроизведения"],
+      "actions": [{ "action": "music.queue_open" }]
+    },
+    {
+      "name": "queue_close",
+      "phrases": ["закрой очередь", "скрой очередь", "закрой очередь воспроизведения"],
+      "actions": [{ "action": "music.queue_close" }]
+    },
+    {
+      "name": "queue_play",
+      "phrases": ["включи из очереди {name}", "поставь из очереди {name}", "включи трек {name} из очереди"],
+      "actions": [{ "action": "music.queue_play", "params": { "name": "{name}" } }]
+    },
+    {
+      "name": "queue_remove",
+      "phrases": ["удали из очереди {name}", "убери из очереди {name}", "удали трек {name} из очереди"],
+      "actions": [{ "action": "music.queue_remove", "params": { "name": "{name}" } }]
+    },
+    {
+      "name": "queue_list",
+      "phrases": ["что в очереди", "список очереди", "покажи что в очереди"],
+      "actions": [{ "action": "music.queue_list" }]
     }
 
   ]
