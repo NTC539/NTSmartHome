@@ -123,6 +123,34 @@
       "name": "queue_list",
       "phrases": ["что в очереди", "список очереди", "покажи что в очереди"],
       "actions": [{ "action": "music.queue_list" }]
+    },
+    {
+      "name": "search_play_first",
+      "phrases": [
+        "включи из поиска {query}",
+        "найди и включи {query}",
+        "включи найденное {query}",
+        "включи по поиску {query}",
+        "найди {query} и включи"
+      ],
+      "actions": [
+        { "action": "music.search_play_first",
+          "params": { "query": "{query}" } }
+      ]
+    },
+    {
+      "name": "search_play_next",
+      "phrases": [
+        "добавь следующим {query}",
+        "поставь следующим {query}",
+        "воспроизвести следующим {query}",
+        "поиск следующим {query}",
+        "найди {query} следующим"
+      ],
+      "actions": [
+        { "action": "music.search_play_next",
+          "params": { "query": "{query}" } }
+      ]
     }
 
   ]

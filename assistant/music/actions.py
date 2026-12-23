@@ -79,3 +79,7 @@ def register_music_actions(registry, player: HybridPlayer, playlists: dict):
     registry.register("music.queue_play", lambda name: player.queue_play(name))
     registry.register("music.queue_remove", lambda name: player.queue_remove(name))
     registry.register("music.queue_list", player.queue_list)
+    registry.register("music.search_play_first",
+                      lambda query="": player.search_play_first(query))
+    registry.register("music.search_play_next",
+                      lambda query="": player.search_play_next(query))

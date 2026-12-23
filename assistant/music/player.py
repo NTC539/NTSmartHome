@@ -181,24 +181,73 @@ class HybridPlayer:
                 pass
         return False, "не нашёл рабочую кнопку Слушать"
 
+    def _wait_not_playing(self, page, timeout_s=2.0):
+        """Ждём, пока DOM перестанет показывать кнопку 'Пауза'/'Приостановить'."""
+        deadline = time.time() + timeout_s
+        while time.time() < deadline:
+            if not self._is_playing(page)[0]:
+                return True
+            page.wait_for_timeout(250)
+        return False
+
     def pause(self) -> str:
         page = self._get_page()
         if page:
             playing, _ = self._is_playing(page)
             if not playing:
                 return "Уже на паузе"
-            for sel in ('button[class*="vkit-5RxndQ"]:has-text("Пауза")', 'button:has-text("Пауза")'):
+
+            selectors = (
+                'button:has-text("Приостановить")',
+                'button:has-text("Пауза")',
+                'button[aria-label="Пауза"]',
+                'button[aria-label="Приостановить"]',
+            )
+
+            for sel in selectors:
                 try:
-                    loc = page.locator(sel).first
-                    if loc.count() and loc.is_visible():
-                        loc.click(timeout=3000)
-                        page.wait_for_timeout(400)
-                        if not self._is_playing(page)[0]:
+                    locs = page.locator(sel)
+                    n = locs.count()
+                except Exception as e:
+                    print(f"[debug] pause: locator err {sel}: {e}")
+                    continue
+
+                for i in range(n):
+                    el = locs.nth(i)
+                    try:
+                        if not el.is_visible():
+                            continue
+                    except Exception:
+                        continue
+
+                    # 1) JS-клик — обходит оверлеи (как в shuffle toggle)
+                    try:
+                        el.evaluate("b => b.click()")
+                        print(f"[debug] pause: JS click {sel}[{i}/{n}]")
+                        if self._wait_not_playing(page, timeout_s=1.5):
                             return "Пауза"
-                except Exception:
-                    pass
+                    except Exception as e:
+                        print(f"[debug] pause: JS click err {sel}[{i}]: {e}")
+
+                    # 2) Реальный клик — если JS не сработал
+                    try:
+                        el.click(timeout=1500)
+                        print(f"[debug] pause: real click {sel}[{i}/{n}]")
+                        if self._wait_not_playing(page, timeout_s=1.5):
+                            return "Пауза"
+                    except Exception as e:
+                        msg = str(e).splitlines()[0]
+                        print(f"[debug] pause: real click err {sel}[{i}]: {msg}")
+        else:
+            print("[debug] pause: нет страницы — только медиаклавиша")
+
+        # 3) Фолбэк — медиаклавиша
         self._send_key("play/pause media")
-        return "Пауза"
+        page2 = self._get_page()
+        if page2:
+            if self._wait_not_playing(page2, timeout_s=1.5):
+                return "Пауза (media key)"
+        return "Пауза не подтверждена (media key не сработал)"
 
     def resume(self) -> str:
         page = self._get_page()
@@ -250,37 +299,70 @@ class HybridPlayer:
                 return False
 
     def _find_volume_slider(self, page):
-        for sel in ('[role="slider"][aria-valuemax="1"]', '[role="slider"][aria-valuemin="0"][aria-valuemax="1"]'):
+        """Ищем именно слайдер громкости, а не перемотки.
+
+        У громкости уникальный класс vkit-tDzabr и aria-valuenow 0..100 (целое).
+        У перемотки aria-valuenow — дробное (секунды/проценты).
+        """
+        candidates = (
+            '[role="slider"].vkit-tDzabr',
+            '[role="slider"][class*="tDzabr"]',
+            '[role="slider"][aria-valuemax="1"]',  # фолбэк — фильтруем по значению
+        )
+        for sel in candidates:
             try:
-                loc = page.locator(sel).first
-                if loc.count() and loc.is_visible():
-                    return loc
+                locs = page.locator(sel)
+                n = locs.count()
             except Exception:
-                pass
+                continue
+            for i in range(n):
+                el = locs.nth(i)
+                try:
+                    if not el.is_visible():
+                        continue
+                    val = el.get_attribute("aria-valuenow")
+                    if val is None:
+                        continue
+                    f = float(val)
+                    # отсекаем прогресс-слайдеры: значение должно быть 0..100 и целым
+                    if 0 <= f <= 100 and abs(f - round(f)) < 0.01:
+                        return el
+                except Exception:
+                    continue
         return None
 
     def _open_volume_popover(self, page) -> bool:
-        for sel in ('button[aria-label*="Выключить звук"]', 'button[aria-label*="Звук"]'):
+        """Открывает поповер громкости. Клик по динамику НЕ делаем (это mute toggle)."""
+        for sel in (
+                'button[aria-label*="Выключить звук"]',
+                'button[aria-label*="Включить звук"]',
+                'button[aria-label*="Звук"]',
+        ):
             try:
                 loc = page.locator(sel).first
                 if loc.count() and loc.is_visible():
                     loc.hover()
                     page.wait_for_timeout(500)
-                    if self._find_volume_slider(page) is None:
-                        loc.click()
-                        page.wait_for_timeout(500)
-                    return True
+                    if self._find_volume_slider(page) is not None:
+                        return True
+                    # второй hover — иногда нужно чуть подождать дольше
+                    page.wait_for_timeout(500)
+                    if self._find_volume_slider(page) is not None:
+                        return True
             except Exception:
                 pass
         return False
 
-    def _get_vk_volume(self, page) -> int | None:
-        sl = self._find_volume_slider(page) or (self._open_volume_popover(page) and self._find_volume_slider(page))
+    def _get_vk_volume(self, page):
+        sl = self._find_volume_slider(page)
+        if sl is None:
+            self._open_volume_popover(page)
+            sl = self._find_volume_slider(page)
         if sl is None:
             return None
         try:
             val = sl.get_attribute("aria-valuenow")
-            return int(val) if val is not None else None
+            return int(round(float(val))) if val is not None else None
         except Exception:
             return None
 
@@ -290,20 +372,73 @@ class HybridPlayer:
             self._open_volume_popover(page)
             slider = self._find_volume_slider(page)
         if slider is None:
+            print("[debug] volume: слайдер громкости не найден")
             return False
 
         try:
             box = slider.bounding_box()
             if not box or box["width"] <= 0:
+                print("[debug] volume: bounding_box пустой")
                 return False
-            cur = self._get_vk_volume(page) or 0
+
+            cur = self._get_vk_volume(page)
+            if cur is None:
+                cur = 0
             fraction = max(0.0, min(1.0, target / 100.0))
             target_x = box["x"] + box["width"] * fraction
             target_y = box["y"] + box["height"] / 2
+
+            # 1) Клик мышью в точку
             page.mouse.click(target_x, target_y)
             page.wait_for_timeout(250)
-            return True
-        except Exception:
+            new_val = self._get_vk_volume(page)
+            if new_val is not None and abs(new_val - target) <= 5:
+                print(f"[debug] volume: {cur} → {new_val} (mouse click)")
+                return True
+
+            # 2) Drag от текущей позиции к целевой
+            cur_frac = max(0.0, min(1.0, cur / 100.0))
+            start_x = box["x"] + box["width"] * cur_frac
+            page.mouse.move(start_x, target_y)
+            page.mouse.down()
+            page.mouse.move(target_x, target_y, steps=8)
+            page.mouse.up()
+            page.wait_for_timeout(250)
+            new_val = self._get_vk_volume(page)
+            if new_val is not None and abs(new_val - target) <= 5:
+                print(f"[debug] volume: {cur} → {new_val} (drag)")
+                return True
+
+            # 3) JS-dispatch pointer events прямо на слайдере
+            try:
+                slider.evaluate(r"""(el, targetFrac) => {
+                    const r = el.getBoundingClientRect();
+                    const x = r.left + r.width * targetFrac;
+                    const y = r.top + r.height / 2;
+                    const opts = {bubbles: true, cancelable: true, view: window,
+                                  clientX: x, clientY: y, button: 0};
+                    el.dispatchEvent(new PointerEvent('pointerdown', opts));
+                    el.dispatchEvent(new MouseEvent('mousedown', opts));
+                    el.dispatchEvent(new PointerEvent('pointermove', opts));
+                    el.dispatchEvent(new MouseEvent('mousemove', opts));
+                    el.dispatchEvent(new PointerEvent('pointerup', opts));
+                    el.dispatchEvent(new MouseEvent('mouseup', opts));
+                    el.dispatchEvent(new MouseEvent('click', opts));
+                }""", fraction)
+                page.wait_for_timeout(250)
+                new_val = self._get_vk_volume(page)
+                if new_val is not None and abs(new_val - target) <= 5:
+                    print(f"[debug] volume: {cur} → {new_val} (pointer events)")
+                    return True
+            except Exception as e:
+                print(f"[debug] volume pointer events err: {e}")
+
+            final = self._get_vk_volume(page)
+            print(f"[debug] volume: не сдвинулся (было {cur}, хотел {target}, "
+                  f"стало {final})")
+            return False
+        except Exception as e:
+            print(f"[debug] volume err: {e}")
             return False
 
     def louder(self, step: int = 3) -> str:
@@ -311,10 +446,12 @@ class HybridPlayer:
         page = self._get_page()
         if page:
             cur = self._get_vk_volume(page)
-            if cur is not None and self._set_vk_volume(page, min(100, cur + delta)):
-                return f"Громче ({min(100, cur + delta)}%)"
+            if cur is not None:
+                target = min(100, cur + delta)
+                if self._set_vk_volume(page, target):
+                    return f"Громче ({target}%)"
         if self._set_system_volume(+delta):
-            return f"Громче на {delta}%"
+            return f"Громче на {delta}% (система)"
         return "Не удалось увеличить громкость"
 
     def quieter(self, step: int = 3) -> str:
@@ -322,11 +459,14 @@ class HybridPlayer:
         page = self._get_page()
         if page:
             cur = self._get_vk_volume(page)
-            if cur is not None and self._set_vk_volume(page, max(0, cur - delta)):
-                return f"Тише ({max(0, cur - delta)}%)"
+            if cur is not None:
+                target = max(0, cur - delta)
+                if self._set_vk_volume(page, target):
+                    return f"Тише ({target}%)"
         if self._set_system_volume(-delta):
-            return f"Тише на {delta}%"
+            return f"Тише на {delta}% (система)"
         return "Не удалось уменьшить громкость"
+
 
     # ---------- очередь воспроизведения ----------
 
@@ -1168,3 +1308,415 @@ class HybridPlayer:
 
     def _repeat_label(self, s: str) -> str:
         return {"off": "выключен", "queue": "очередь", "track": "трек"}.get(s, s)
+
+    # ---------- поиск ----------
+
+    def _search_input(self, page):
+        for sel in (
+                'input[placeholder="Поиск музыки"]',
+                'input[role="combobox"][type="search"]',
+                'input[type="search"]',
+        ):
+            try:
+                loc = page.locator(sel).first
+                if loc.count() and loc.is_visible():
+                    return loc
+            except Exception:
+                pass
+        return None
+
+    def _search_submit_button(self, page):
+        for sel in (
+                'button.vkuiSearch__findButton',
+                'button:has-text("Найти")',
+        ):
+            try:
+                loc = page.locator(sel).first
+                if loc.count() and loc.is_visible():
+                    return loc
+            except Exception:
+                pass
+        return None
+
+    def _search_perform(self, page, query, wait_s=3.0):
+        inp = self._search_input(page)
+        if inp is None:
+            return False, "Поле поиска не найдено"
+
+        try:
+            # 1. Если в поле уже что-то есть — чистим штатной кнопкой VK
+            cur = ""
+            try:
+                cur = inp.input_value()
+            except Exception:
+                pass
+            if cur:
+                print(f"[debug] search: clear old {cur!r}")
+                clear_btn = page.locator(
+                    'button:has-text("Очистить поиск")'
+                ).first
+                if clear_btn.count() and clear_btn.is_visible():
+                    clear_btn.click()
+                    page.wait_for_timeout(200)
+                else:
+                    inp.click()
+                    page.keyboard.press("Control+A")
+                    page.keyboard.press("Delete")
+                    page.wait_for_timeout(150)
+
+            # 2. Фокус и ПОСИМВОЛЬНЫЙ ввод — VK слушает keydown/keyup
+            inp.click()
+            page.wait_for_timeout(150)
+            page.keyboard.type(query, delay=80)
+            page.wait_for_timeout(500)
+
+            # 3. Логируем реальное значение через repr — тут видно невидимые символы
+            actual = inp.input_value()
+            print(f"[debug] search: input value={actual!r} "
+                  f"(expected={query!r}, "
+                  f"len_actual={len(actual)} len_expected={len(query)})")
+
+            # 4. Закрываем suggestions, чтобы клик «Найти» не перехватился
+            try:
+                inp.press("Escape")
+                page.wait_for_timeout(200)
+            except Exception:
+                pass
+
+            # 5. Сабмит
+            submit = self._search_submit_button(page)
+            if submit is not None:
+                submit.click()
+            else:
+                inp.press("Enter")
+            print(f"[debug] search: submitted '{query}'")
+        except Exception as e:
+            return False, f"Ошибка ввода запроса: {e}"
+
+        page.wait_for_timeout(int(wait_s * 1000))
+        try:
+            page.wait_for_function(
+                """() => {
+                    const sections = document.querySelectorAll('section');
+                    for (const s of sections) {
+                        if (s.querySelectorAll('[data-audio-id]').length > 0) return true;
+                    }
+                    return false;
+                }""",
+                timeout=8000
+            )
+        except Exception:
+            pass
+        return True, "ok"
+
+    def _search_sections(self, page):
+        """Секции с треками: [{title, tracks: [{audioId, title, artist}]}]."""
+        try:
+            return page.evaluate(r"""() => {
+                const out = [];
+                for (const s of document.querySelectorAll('section')) {
+                    const heading = s.querySelector('[role="heading"]');
+                    let title = '';
+                    if (heading) {
+                        const t = heading.querySelector('[title]');
+                        title = (t ? t.getAttribute('title') : heading.textContent || '')
+                            .trim().slice(0, 80);
+                    }
+                    const tracks = Array.from(s.querySelectorAll('[data-audio-id]'));
+                    if (!tracks.length) continue;
+                    out.push({
+                        title,
+                        tracks: tracks.map(el => {
+                            const link = el.querySelector('a[href*="/audio-"]');
+                            const t = link ? (link.textContent || '').trim() : '';
+                            const aLink = el.querySelector(
+                                'a[href*="/artist/"], a[href*="performer"]'
+                            );
+                            const a = aLink ? (aLink.textContent || '').trim() : '';
+                            return {
+                                audioId: el.getAttribute('data-audio-id') || '',
+                                title: t, artist: a
+                            };
+                        })
+                    });
+                }
+                return out;
+            }""") or []
+        except Exception as e:
+            print(f"[debug] search_sections err: {e}")
+            return []
+
+    def _search_ordered_tracks(self, sections):
+        """Приоритет: сначала 'Мои', потом всё остальное."""
+        user_tracks, other_tracks = [], []
+        for s in sections:
+            title = (s.get("title") or "").lower()
+            tracks = s.get("tracks") or []
+            if not tracks:
+                continue
+            is_user = any(k in title for k in (
+                "мои треки", "моя музыка", "моих", "мои треки", "мои"
+            ))
+            if is_user:
+                user_tracks.extend(tracks)
+            else:
+                other_tracks.extend(tracks)
+        return user_tracks + other_tracks
+
+    def _play_track_from_search(self, page, track):
+        """Play-клик у трека из поиска (вне очереди)."""
+        audio_id = track.get("audioId")
+        if not audio_id:
+            return False
+        try:
+            row = page.locator(f'[data-audio-id="{audio_id}"]').first
+            if not row.count():
+                return False
+            play_btn = row.locator('[aria-label="Начать прослушивание"]').first
+            if not play_btn.count():
+                return False
+            play_btn.scroll_into_view_if_needed()
+            page.wait_for_timeout(200)
+            box = play_btn.bounding_box()
+            if not box or box["width"] == 0:
+                return False
+            page.mouse.click(box["x"] + box["width"] / 2,
+                             box["y"] + box["height"] / 2)
+            return True
+        except Exception as e:
+            print(f"[debug] play_track_from_search err: {e}")
+            return False
+
+    def _is_track_menu_text(self, text: str) -> bool:
+        t = (text or "").lower()
+        return ("воспроизвести следующ" in t
+                or ("поделиться" in t and "не нравится" in t))
+
+    def _open_track_menu(self, page, audio_id):
+        try:
+            # На всякий случай закрываем ранее открытые попапы
+            try:
+                page.keyboard.press("Escape")
+                page.wait_for_timeout(150)
+            except Exception:
+                pass
+
+            row = page.locator(f'[data-audio-id="{audio_id}"]').first
+            if not row.count():
+                return False
+            row.scroll_into_view_if_needed()
+            page.wait_for_timeout(200)
+            row.hover()
+            page.wait_for_timeout(300)
+            menu_btn = row.locator('button:has-text("Открыть меню")').first
+            if not menu_btn.count():
+                menu_btn = row.locator('button:has(svg[class*="more"])').first
+            if not menu_btn.count():
+                print("[debug] open_menu: кнопка меню не найдена")
+                return False
+
+            menu_btn.evaluate("b => b.click()")
+
+            # Поллим: появился ли dialog с признаками меню трека
+            for _ in range(20):  # до 3с
+                page.wait_for_timeout(150)
+                found_text = page.evaluate(r"""() => {
+                    for (const d of document.querySelectorAll('[role="dialog"]')) {
+                        const t = (d.textContent || '').toLowerCase();
+                        if (t.includes('воспроизвести следующ') ||
+                            (t.includes('поделиться') && t.includes('не нравится'))) {
+                            return (d.textContent || '')
+                                .replace(/\u00a0/g, ' ').trim().slice(0, 120);
+                        }
+                    }
+                    return null;
+                }""")
+                if found_text:
+                    print(f"[debug] open_menu: track menu found, text={found_text!r}")
+                    return True
+
+            # Диагностика при неудаче — покажет ВСЕ dialogs, что есть в DOM
+            try:
+                dialogs = page.evaluate(r"""() => {
+                    return Array.from(document.querySelectorAll('[role="dialog"]'))
+                        .map(d => ({
+                            text: (d.textContent || '')
+                                .replace(/\u00a0/g, ' ').trim().slice(0, 100),
+                            children: d.querySelectorAll('*').length
+                        }));
+                }""")
+                print(f"[debug] open_menu: track menu not found за 3с. "
+                      f"Dialogs: {dialogs}")
+            except Exception as e:
+                print(f"[debug] open_menu diag err: {e}")
+            return False
+        except Exception as e:
+            print(f"[debug] open_menu err: {e}")
+            return False
+
+    def _click_menu_item(self, page, label):
+        """Клик по пункту меню трека — ищем самый точный элемент."""
+        try:
+            target = label.strip().lower()
+
+            res = page.evaluate(r"""(target) => {
+                // 1. Находим меню трека среди всех dialog
+                let dlg = null;
+                for (const d of document.querySelectorAll('[role="dialog"]')) {
+                    const t = (d.textContent || '').toLowerCase();
+                    if (t.includes('воспроизвести следующ') ||
+                        (t.includes('поделиться') && t.includes('не нравится'))) {
+                        dlg = d;
+                        break;
+                    }
+                }
+                if (!dlg) return {ok: false, reason: 'no_track_menu'};
+
+                const els = Array.from(dlg.querySelectorAll('*'));
+                const exact = [];       // textContent === target
+                const startsWith = [];  // textContent начинается с target
+
+                for (const el of els) {
+                    const raw = (el.textContent || '').replace(/\u00a0/g, ' ').trim();
+                    const t = raw.toLowerCase();
+                    if (!t) continue;
+                    if (t === target) {
+                        exact.push(el);
+                    } else if (t.startsWith(target) && raw.length <= target.length + 40) {
+                        startsWith.push(el);
+                    }
+                }
+
+                let match = null;
+
+                // Приоритет 1: [role="menuitem"] с точным текстом
+                const menuitems = exact.filter(el => el.getAttribute('role') === 'menuitem');
+                if (menuitems.length) match = menuitems[0];
+
+                // Приоритет 2: <button> с точным текстом
+                if (!match) {
+                    const buttons = exact.filter(el => el.tagName === 'BUTTON');
+                    if (buttons.length) match = buttons[0];
+                }
+
+                // Приоритет 3: самый глубокий exact (меньше всего детей)
+                if (!match && exact.length) {
+                    match = exact.reduce((best, el) =>
+                        el.querySelectorAll('*').length < best.querySelectorAll('*').length
+                            ? el : best
+                    );
+                }
+
+                // Приоритет 4: самый короткий из startsWith
+                if (!match && startsWith.length) {
+                    startsWith.sort((a, b) =>
+                        (a.textContent || '').length - (b.textContent || '').length
+                    );
+                    match = startsWith[0];
+                }
+
+                if (!match) {
+                    const items = [];
+                    for (const el of els) {
+                        const raw = (el.textContent || '').replace(/\u00a0/g, ' ').trim();
+                        if (!raw || raw.length > 50) continue;
+                        const childSame = Array.from(el.children).some(
+                            c => ((c.textContent || '').replace(/\u00a0/g, ' ').trim().toLowerCase())
+                                 === raw.toLowerCase()
+                        );
+                        if (childSame) continue;
+                        items.push(raw);
+                    }
+                    return {ok: false, reason: 'no_match', menu: items.slice(0, 30)};
+                }
+
+                // Один клик — без дублирующих pointer events
+                match.click();
+
+                return {
+                    ok: true,
+                    text: (match.textContent || '').replace(/\u00a0/g, ' ').trim().slice(0, 60),
+                    tag: match.tagName,
+                    role: match.getAttribute('role') || '',
+                    children: match.querySelectorAll('*').length
+                };
+            }""", target)
+
+            if res and res.get("ok"):
+                print(f"[debug] click_menu_item: click '{res.get('text')}' "
+                      f"(<{res.get('tag')} role={res.get('role')!r} children={res.get('children')}>)")
+                return True
+            if res and res.get("reason") == "no_match":
+                print(f"[debug] click_menu_item: нет '{target}'. "
+                      f"В меню: {res.get('menu')}")
+            else:
+                print(f"[debug] click_menu_item: {res}")
+            return False
+        except Exception as e:
+            print(f"[debug] click_menu_item err: {e}")
+            return False
+
+    def search_play_first(self, query):
+        page = self._get_page()
+        if not page:
+            return "Нет соединения с Chrome"
+        ok, msg = self._search_perform(page, query)
+        if not ok:
+            return msg
+
+        sections = self._search_sections(page)
+        tracks = self._search_ordered_tracks(sections)
+        if not tracks:
+            return f"Поиск не дал результатов: '{query}'"
+
+        first = tracks[0]
+        title = first.get("title") or "?"
+        print(f"[debug] search_play_first: '{query}' → '{title}'")
+
+        before_ms = self._current_track(page)
+        if not self._play_track_from_search(page, first):
+            return f"Не удалось кликнуть play для '{title}'"
+
+        deadline = time.time() + 8
+        while time.time() < deadline:
+            page.wait_for_timeout(500)
+            ms = self._current_track(page)
+            if ms and ms != before_ms:
+                return f"Играю: {ms.get('title')} — {ms.get('artist')}"
+        return f"Кликнул, но не сменилось ({title})"
+
+    def search_play_next(self, query):
+        page = self._get_page()
+        if not page:
+            return "Нет соединения с Chrome"
+        ok, msg = self._search_perform(page, query)
+        if not ok:
+            return msg
+
+        sections = self._search_sections(page)
+        tracks = self._search_ordered_tracks(sections)
+        if not tracks:
+            return f"Поиск не дал результатов: '{query}'"
+
+        first = tracks[0]
+        title = first.get("title") or "?"
+        audio_id = first.get("audioId")
+        if not audio_id:
+            return "Не удалось получить audio_id"
+
+        if not self._open_track_menu(page, audio_id):
+            return f"Не открылось меню для '{title}'"
+
+        # В VK пункт называется «Воспроизвести следующей» (аудиозапись ж.р.)
+        for label in (
+                "воспроизвести следующей",
+                "воспроизвести следующим",
+                "следующей",
+                "следующим треком",
+                "добавить в очередь",
+                "в очередь",
+        ):
+            if self._click_menu_item(page, label):
+                return f"Добавлено следующим: {title}"
+
+        return f"Не нашёл пункт для '{title}' (см. [debug] menu)"
